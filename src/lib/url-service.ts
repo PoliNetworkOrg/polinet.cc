@@ -555,9 +555,12 @@ export class UrlService {
    * updates as `upsertNamespacedUrl` would and, with `prune`, deletes every
    * other link of the namespace. All or nothing.
    *
-   * Works on the whole namespace at once rather than per code: the namespace
-   * lock keeps other namespace writers out, and the unique index catches a
-   * code claimed meanwhile through another path.
+   * The redirect shares the pool and counts clicks with row updates, so the
+   * transaction stays short and locks only the rows it changes: writes are
+   * batched, and unchanged rows are read without a lock. The namespace lock
+   * keeps the other namespace writers out; locks then follow the order above
+   * (rows through UPDATE and DELETE, then the new codes), and the unique
+   * index catches a code claimed meanwhile through another path.
    */
   async syncNamespace(
     namespace: string,
@@ -584,7 +587,7 @@ export class UrlService {
       await lockNamespace(client, namespace)
 
       const rows = await client.query(
-        "SELECT id, short_code, original_url FROM urls WHERE namespace = $1 FOR UPDATE",
+        "SELECT id, short_code, original_url FROM urls WHERE namespace = $1",
         [namespace]
       )
       const existing = new Map<string, { id: number; url: string }>(
@@ -598,70 +601,51 @@ export class UrlService {
         [...existing.values()].map((row) => row.id)
       )
 
-      const toCreate = [...wanted.keys()].filter((code) => !existing.has(code))
-      const aliases = await client.query(
-        "SELECT alias_code FROM url_aliases WHERE namespace = $1",
-        [namespace]
-      )
-      const taken = aliases.rows
-        .map((row) => row.alias_code as string)
-        .filter((alias) => wanted.has(alias) && !existing.has(alias))
-      if (taken.length > 0) {
-        throw new CodeConflictError(
-          `Codes already used as aliases in "${namespace}": ${taken.join(", ")}`
-        )
-      }
-
       const result: SyncResult = {
         created: 0,
         updated: 0,
         unchanged: 0,
         deleted: 0,
       }
-
+      const changed: { id: number; url: string }[] = []
+      const tagRows: (readonly [number, string])[] = []
+      const retagged: number[] = []
       for (const [code, { id, url }] of existing) {
         const target = wanted.get(code)
         if (!target) continue
-        const tags = tagsById.get(id) ?? []
-        if (url === target.url && sameTags(tags, target.tags)) {
+        const tagsChanged = !sameTags(tagsById.get(id) ?? [], target.tags)
+        if (url === target.url && !tagsChanged) {
           result.unchanged++
           continue
         }
-        await client.query(
-          `UPDATE urls SET original_url = $1, updated_at = CURRENT_TIMESTAMP
-           WHERE id = $2`,
-          [target.url, id]
-        )
-        if (!sameTags(tags, target.tags)) {
-          await client.query("DELETE FROM url_tags WHERE url_id = $1", [id])
-          await this.insertTags(client, id, target.tags)
+        changed.push({ id, url: target.url })
+        if (tagsChanged) {
+          retagged.push(id)
+          for (const tag of target.tags) tagRows.push([id, tag])
         }
-        result.updated++
       }
 
-      // a few hundred rows per statement keeps well under the 65535
+      // statements of at most a thousand rows keep well under the 65535
       // parameters Postgres allows
-      for (let i = 0; i < toCreate.length; i += 500) {
-        const chunk = toCreate.slice(i, i + 500)
-        const params: unknown[] = [namespace]
-        const values = chunk.map((code) => {
-          params.push(wanted.get(code)?.url, code)
-          return `($${params.length - 1}, $${params.length}, TRUE, $1)`
-        })
-        const inserted = await client.query(
-          `INSERT INTO urls (original_url, short_code, is_custom, namespace)
-           VALUES ${values.join(", ")}
-           RETURNING id, short_code`,
-          params
+      for (let i = 0; i < changed.length; i += 1000) {
+        const chunk = changed.slice(i, i + 1000)
+        const values = chunk.map(
+          (_, j) => `($${2 * j + 1}::int, $${2 * j + 2}::text)`
         )
-        for (const row of inserted.rows) {
-          await this.insertTags(
-            client,
-            row.id,
-            wanted.get(row.short_code)?.tags
-          )
-        }
-        result.created += inserted.rows.length
+        await client.query(
+          `UPDATE urls
+           SET original_url = v.url, updated_at = CURRENT_TIMESTAMP
+           FROM (VALUES ${values.join(", ")}) AS v(id, url)
+           WHERE urls.id = v.id`,
+          chunk.flatMap((row) => [row.id, row.url])
+        )
+      }
+      result.updated = changed.length
+      if (retagged.length > 0) {
+        await client.query(
+          "DELETE FROM url_tags WHERE url_id = ANY($1::int[])",
+          [retagged]
+        )
       }
 
       if (prune) {
@@ -676,6 +660,55 @@ export class UrlService {
           )
           result.deleted = deleted.rows.length
         }
+      }
+
+      // new codes are claimed like any other, so no alias can take one
+      // between this check and the insert
+      const toCreate = [...wanted.keys()].filter((code) => !existing.has(code))
+      await lockCodes(client, namespace, toCreate)
+      if (toCreate.length > 0) {
+        // filtered here: pg-mem misses `= ANY(...)` matches on indexed columns
+        const aliases = await client.query(
+          "SELECT alias_code FROM url_aliases WHERE namespace = $1",
+          [namespace]
+        )
+        const taken = aliases.rows
+          .map((row) => row.alias_code as string)
+          .filter((alias) => wanted.has(alias) && !existing.has(alias))
+        if (taken.length > 0) {
+          throw new CodeConflictError(
+            `Codes already used as aliases in "${namespace}": ${taken.sort().join(", ")}`
+          )
+        }
+      }
+      for (let i = 0; i < toCreate.length; i += 500) {
+        const chunk = toCreate.slice(i, i + 500)
+        const params: unknown[] = [namespace]
+        const values = chunk.map((code) => {
+          params.push(wanted.get(code)?.url, code)
+          return `($${params.length - 1}, $${params.length}, TRUE, $1)`
+        })
+        const inserted = await client.query(
+          `INSERT INTO urls (original_url, short_code, is_custom, namespace)
+           VALUES ${values.join(", ")}
+           RETURNING id, short_code`,
+          params
+        )
+        for (const row of inserted.rows) {
+          for (const tag of wanted.get(row.short_code)?.tags ?? []) {
+            tagRows.push([row.id, tag])
+          }
+        }
+        result.created += inserted.rows.length
+      }
+
+      for (let i = 0; i < tagRows.length; i += 1000) {
+        const chunk = tagRows.slice(i, i + 1000)
+        const values = chunk.map((_, j) => `($${2 * j + 1}, $${2 * j + 2})`)
+        await client.query(
+          `INSERT INTO url_tags (url_id, tag_name) VALUES ${values.join(", ")}`,
+          chunk.flat()
+        )
       }
 
       await client.query("COMMIT")
@@ -707,19 +740,6 @@ export class UrlService {
       byId.set(url_id, [...(byId.get(url_id) ?? []), tag_name])
     }
     return byId
-  }
-
-  private async insertTags(
-    client: QueryClient,
-    urlId: number,
-    tags: string[] = []
-  ): Promise<void> {
-    if (tags.length === 0) return
-    const values = tags.map((_, i) => `($1, $${i + 2})`)
-    await client.query(
-      `INSERT INTO url_tags (url_id, tag_name) VALUES ${values.join(", ")}`,
-      [urlId, ...tags]
-    )
   }
 
   /** The URL's namespace (null at the root), or undefined if it's missing. */

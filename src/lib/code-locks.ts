@@ -29,28 +29,40 @@ function codeLockKey(namespace: string | null, code: string): number {
 /**
  * Takes a transaction-scoped lock per code of `namespace` (null: the root),
  * in a fixed order. Paths that claim several codes take them all upfront, so
- * two transactions claiming the same codes can't deadlock.
+ * two transactions claiming the same codes can't deadlock. A statement takes
+ * up to a thousand locks: Postgres evaluates the select list after ORDER BY,
+ * so they are taken in key order.
  */
 export async function lockCodes(
   client: QueryClient,
   namespace: string | null,
   codes: string[]
 ): Promise<void> {
-  const keys = [...new Set(codes.map((c) => c.trim()).filter(Boolean))]
-    .map((code) => codeLockKey(namespace, code))
-    .sort((a, b) => a - b)
-  for (const key of new Set(keys)) {
-    await client.query("SELECT pg_advisory_xact_lock($1, $2)", [
-      CODE_LOCK_CLASS,
-      key,
-    ])
+  const keys = [
+    ...new Set(
+      codes
+        .map((c) => c.trim())
+        .filter(Boolean)
+        .map((code) => codeLockKey(namespace, code))
+    ),
+  ].sort((a, b) => a - b)
+  for (let i = 0; i < keys.length; i += 1000) {
+    const chunk = keys.slice(i, i + 1000)
+    const values = chunk.map((_, j) => `($${j + 2}::int)`)
+    await client.query(
+      `SELECT pg_advisory_xact_lock($1, v.k)
+       FROM (VALUES ${values.join(", ")}) AS v(k)
+       ORDER BY v.k`,
+      [CODE_LOCK_CLASS, ...chunk]
+    )
   }
 }
 
 /**
- * Serializes the namespace endpoints' writers (upsert, delete, sync) on one
- * namespace. Taken before any row or code lock. `*` can't be part of a code,
- * so the key never matches a code's.
+ * Serializes the namespace endpoints' upserts and syncs on one namespace.
+ * Taken before any row or code lock. Deletes don't take it: they only lock
+ * the row they remove. `*` can't be part of a code, so the key never matches
+ * a code's.
  */
 export async function lockNamespace(
   client: QueryClient,
