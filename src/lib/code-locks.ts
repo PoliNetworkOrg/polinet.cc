@@ -48,6 +48,21 @@ export async function lockCodes(
 }
 
 /**
+ * Serializes the namespace endpoints' writers (upsert, delete, sync) on one
+ * namespace. Taken before any row or code lock. `*` can't be part of a code,
+ * so the key never matches a code's.
+ */
+export async function lockNamespace(
+  client: QueryClient,
+  namespace: string
+): Promise<void> {
+  await client.query("SELECT pg_advisory_xact_lock($1, $2)", [
+    CODE_LOCK_CLASS,
+    lockKey(`${namespace}/*`),
+  ])
+}
+
+/**
  * SQL matching `column` against the namespace in parameter `param` (`$2`),
  * where NULL is the root. pg-mem has no IS NOT DISTINCT FROM.
  */

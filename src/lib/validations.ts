@@ -36,10 +36,12 @@ const aliasesValidator = z
   .array(shortCodeValidator)
   .max(MAX_ALIASES, `At most ${MAX_ALIASES} aliases per URL`)
 
+const httpUrlValidator = z
+  .url("Invalid URL format")
+  .refine(isHttpUrl, "URL must start with http:// or https://")
+
 export const createUrlSchema = z.object({
-  url: z
-    .url("Invalid URL format")
-    .refine(isHttpUrl, "URL must start with http:// or https://"),
+  url: httpUrlValidator,
   shortCode: shortCodeValidator.optional(),
   aliases: aliasesValidator.default([]),
   tags: z.array(tagValidator).default([]),
@@ -90,4 +92,45 @@ export const createServiceTokenSchema = z.object({
     .min(1, "Name is required")
     .max(100, "Name must be at most 100 characters"),
   namespace: namespaceNameValidator,
+})
+
+export const createNamespaceSchema = z.object({
+  name: namespaceNameValidator,
+  description: z.string().trim().max(500).default(""),
+})
+
+export const namespacePathParams = z.object({
+  namespace: namespaceNameValidator,
+})
+
+export const namespacedUrlPathParams = namespacePathParams.extend({
+  shortCode: shortCodeValidator.describe(
+    "Case-insensitive: stored and returned upper-case."
+  ),
+})
+
+// PUT /namespaces/:namespace/urls/:shortCode. Tags are replaced; aliases, if
+// any were added from the dashboard, are kept.
+export const upsertNamespacedUrlSchema = z.object({
+  url: httpUrlValidator,
+  tags: z.array(tagValidator).default([]),
+})
+
+/** Bounds the request: every entry is checked and written in one transaction. */
+export const MAX_SYNC_ENTRIES = 5000
+
+export const syncNamespaceSchema = z.object({
+  urls: z
+    .array(
+      upsertNamespacedUrlSchema.extend({
+        shortCode: shortCodeValidator,
+      })
+    )
+    .describe(
+      `Every link the namespace should contain, at most ${MAX_SYNC_ENTRIES}. Codes are case-insensitive and must be unique.`
+    ),
+  prune: z
+    .boolean()
+    .default(false)
+    .describe("Also delete every link of the namespace that is not listed."),
 })
