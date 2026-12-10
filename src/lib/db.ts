@@ -27,11 +27,18 @@ export function getPool(): Pool {
 /**
  * Applies src/sql/init.sql. Called once from `register()` in
  * src/instrumentation.ts, which Next.js awaits before serving requests: no
- * query runs against a schema that is still being upgraded, and a failed
- * upgrade stops the server instead of leaving it to answer 500s.
+ * query runs against a schema that is still being upgraded.
  */
-export async function initDatabase(): Promise<void> {
-  const initSqlPath = path.join(process.cwd(), "src/sql/init.sql")
-  const initQuery = await fs.readFile(initSqlPath, "utf-8")
-  await getPool().query(initQuery)
+export async function initDatabaseOrExit(): Promise<void> {
+  try {
+    const initSqlPath = path.join(process.cwd(), "src/sql/init.sql")
+    const initQuery = await fs.readFile(initSqlPath, "utf-8")
+    await getPool().query(initQuery)
+    console.log("Database initialized successfully")
+  } catch (error) {
+    // Next.js would keep serving and answer every request with a 500: exit,
+    // so the orchestrator restarts the server and the failure shows
+    console.error("Error initializing database:", error)
+    process.exit(1)
+  }
 }
