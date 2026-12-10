@@ -51,7 +51,7 @@ const SCHEMA_SQL = `
     name VARCHAR(100) NOT NULL,
     token_hash CHAR(64) UNIQUE NOT NULL,
     token_prefix VARCHAR(16) NOT NULL,
-    role VARCHAR(10) NOT NULL,
+    role VARCHAR(10),
     kind VARCHAR(10) NOT NULL DEFAULT 'personal',
     namespace VARCHAR(8) REFERENCES namespaces(name),
     owner_sub VARCHAR(255) NOT NULL,
@@ -122,6 +122,21 @@ beforeEach(async () => {
   const pg = mem.adapters.createPg()
   pool = new pg.Pool() as unknown as Pool
   await pool.query(SCHEMA_SQL)
+
+  // pg-mem ignores ROLLBACK: restore a snapshot instead, so the tests see
+  // what Postgres leaves behind after a failed transaction
+  const connect = pool.connect.bind(pool)
+  pool.connect = (async () => {
+    const client = await connect()
+    const query = client.query.bind(client) as (...args: unknown[]) => unknown
+    let snapshot: ReturnType<typeof mem.backup> | null = null
+    client.query = ((sql: unknown, ...rest: unknown[]) => {
+      if (sql === "BEGIN") snapshot = mem.backup()
+      if (sql === "ROLLBACK") snapshot?.restore()
+      return query(sql, ...rest)
+    }) as typeof client.query
+    return client
+  }) as typeof pool.connect
 })
 
 describe("/namespaces", () => {
@@ -309,6 +324,19 @@ describe("/namespaces/:namespace/urls/:shortCode", () => {
     expect(
       (await call("PUT", "/namespaces/g/urls/abc", viewer, body)).status
     ).toBe(403)
+    expect((await call("DELETE", "/namespaces/g/urls/abc")).status).toBe(401)
+    expect(
+      (await call("DELETE", "/namespaces/g/urls/abc", viewer)).status
+    ).toBe(403)
+    expect(
+      (await call("POST", "/namespaces/g/sync", undefined, { urls: [] })).status
+    ).toBe(401)
+    expect(
+      (await call("POST", "/namespaces/g/sync", viewer, { urls: [] })).status
+    ).toBe(403)
+    for (const path of ["/namespaces/g/urls", "/namespaces/g/urls/abc"]) {
+      expect((await call("GET", path)).status).toBe(401)
+    }
     expect((await call("GET", "/namespaces/g/urls/abc", viewer)).status).toBe(
       404
     )
@@ -460,8 +488,10 @@ describe("/namespaces/:namespace/sync", () => {
     await urlService.createShortUrl("https://g.org", "main", [], ["wiki"], "g")
     const before = await codes("g")
 
+    // fails after main is updated: the update is rolled back too
     const aliasClash = await call("POST", "/namespaces/g/sync", service, {
       urls: [
+        { shortCode: "main", url: "https://g.org/changed" },
         { shortCode: "new", url: "https://t.me/+new" },
         { shortCode: "wiki", url: "https://t.me/+wiki" },
       ],
@@ -523,5 +553,153 @@ describe("/namespaces/:namespace/sync", () => {
       urls: [],
     })
     expect(response.status).toBe(404)
+  })
+})
+
+describe("sync failures", () => {
+  beforeEach(async () => {
+    await pool.query("INSERT INTO namespaces (name) VALUES ('g')")
+  })
+
+  /** Makes the first statement starting with `prefix` throw `error`. */
+  function failOn(prefix: string, error: Error) {
+    const connect = pool.connect.bind(pool)
+    vi.spyOn(pool, "connect").mockImplementation((async () => {
+      const client = await connect()
+      const query = client.query.bind(client)
+      client.query = ((sql: unknown, ...rest: unknown[]) => {
+        if (typeof sql === "string" && sql.trim().startsWith(prefix)) {
+          return Promise.reject(error)
+        }
+        return (query as (...args: unknown[]) => unknown)(sql, ...rest)
+      }) as typeof client.query
+      return client
+    }) as typeof pool.connect)
+  }
+
+  async function seeded() {
+    const service = await serviceToken("g")
+    const { urlService } = await import("@/lib/url-service")
+    await urlService.createShortUrl("https://g.org", "main", ["a"], [], "g")
+    await urlService.createShortUrl("https://g.org/old", "old", [], [], "g")
+    return { service, before: await codes("g") }
+  }
+
+  const payload = {
+    urls: [
+      { shortCode: "main", url: "https://g.org/changed", tags: ["b"] },
+      { shortCode: "new", url: "https://t.me/+new", tags: ["c"] },
+    ],
+    prune: true,
+  }
+
+  it("rolls everything back when a late statement fails", async () => {
+    const { service, before } = await seeded()
+    // the tags go in last, after the update, the prune and the insert
+    failOn("INSERT INTO url_tags", new Error("connection lost"))
+    vi.spyOn(console, "error").mockImplementation(() => {})
+
+    const response = await call("POST", "/namespaces/g/sync", service, payload)
+    expect(response.status).toBe(500)
+    expect(JSON.stringify(await response.json())).not.toMatch(/connection/)
+    vi.restoreAllMocks()
+    expect(await codes("g")).toEqual(before)
+    const { rows } = await pool.query("SELECT tag_name FROM url_tags")
+    expect(rows.map((row) => row.tag_name)).toEqual(["a"])
+  })
+
+  it("answers 400 when a code is claimed concurrently", async () => {
+    const { service, before } = await seeded()
+    failOn(
+      "INSERT INTO urls",
+      Object.assign(new Error("duplicate key"), { code: "23505" })
+    )
+
+    const response = await call("POST", "/namespaces/g/sync", service, payload)
+    expect(response.status).toBe(400)
+    expect((await response.json()).error).toMatch(/retry/)
+    vi.restoreAllMocks()
+    expect(await codes("g")).toEqual(before)
+  })
+
+  it("frees the aliases of pruned links", async () => {
+    const service = await serviceToken("g")
+    const { urlService } = await import("@/lib/url-service")
+    await urlService.createShortUrl("https://g.org", "main", [], ["wiki"], "g")
+
+    const response = await call("POST", "/namespaces/g/sync", service, {
+      urls: [{ shortCode: "wiki", url: "https://t.me/+wiki" }],
+      prune: true,
+    })
+    expect(response.status).toBe(200)
+    expect(await codes("g")).toEqual(["WIKI=https://t.me/+wiki"])
+  })
+})
+
+describe("request bodies", () => {
+  beforeEach(async () => {
+    await pool.query("INSERT INTO namespaces (name) VALUES ('g')")
+  })
+
+  const oversized = {
+    urls: [{ shortCode: "abc", url: "https://example.com" }],
+    padding: "x".repeat(8 * 1024 * 1024),
+  }
+
+  it("are limited in size", async () => {
+    const service = await serviceToken("g")
+    const response = await call(
+      "POST",
+      "/namespaces/g/sync",
+      service,
+      oversized
+    )
+    expect(response.status).toBe(413)
+    expect((await response.json()).error).toMatch(/limited/)
+    expect(await codes("g")).toEqual([])
+  })
+
+  it("are not read without a valid token", async () => {
+    for (const token of [undefined, "pn_not-a-token"]) {
+      const response = await call(
+        "POST",
+        "/namespaces/g/sync",
+        token,
+        oversized
+      )
+      expect(response.status).toBe(401)
+    }
+
+    const route = await import("./route")
+    const invalid = await route.POST(
+      new NextRequest("http://localhost/api/namespaces/g/sync", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{not json",
+      })
+    )
+    expect(invalid.status).toBe(401)
+  })
+
+  it("are still parsed and validated within the limit", async () => {
+    const service = await serviceToken("g")
+    const route = await import("./route")
+    const invalid = await route.POST(
+      new NextRequest("http://localhost/api/namespaces/g/sync", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${service}`,
+          "content-type": "application/json",
+        },
+        body: "{not json",
+      })
+    )
+    expect(invalid.status).toBe(400)
+
+    const tooManyTags = await call("PUT", "/namespaces/g/urls/abc", service, {
+      url: "https://example.com",
+      tags: Array.from({ length: 51 }, (_, i) => `t${i}`),
+    })
+    expect(tooManyTags.status).toBe(400)
   })
 })

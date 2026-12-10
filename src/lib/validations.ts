@@ -30,6 +30,11 @@ export function isHttpUrl(value: string): boolean {
 
 const tagValidator = z.string().trim().min(1).max(50)
 
+const MAX_TAGS = 50
+const tagsValidator = z
+  .array(tagValidator)
+  .max(MAX_TAGS, `At most ${MAX_TAGS} tags per URL`)
+
 // each alias takes a lock while it is claimed, so keep the list bounded
 const MAX_ALIASES = 50
 const aliasesValidator = z
@@ -44,7 +49,7 @@ export const createUrlSchema = z.object({
   url: httpUrlValidator,
   shortCode: shortCodeValidator.optional(),
   aliases: aliasesValidator.default([]),
-  tags: z.array(tagValidator).default([]),
+  tags: tagsValidator.default([]),
 })
 
 export type CreateUrlInput = z.infer<typeof createUrlSchema>
@@ -113,7 +118,7 @@ export const namespacedUrlPathParams = namespacePathParams.extend({
 // any were added from the dashboard, are kept.
 export const upsertNamespacedUrlSchema = z.object({
   url: httpUrlValidator,
-  tags: z.array(tagValidator).default([]),
+  tags: tagsValidator.default([]),
 })
 
 /** Bounds the request: every entry is checked and written in one transaction. */

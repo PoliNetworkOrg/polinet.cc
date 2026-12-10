@@ -1,5 +1,11 @@
 import { createNextHandler } from "@ts-rest/serverless/next"
-import { authorize, authorizeNamespace } from "@/lib/api-auth"
+import { NextRequest } from "next/server"
+import {
+  authorize,
+  authorizeNamespace,
+  resolveCaller,
+  UNAUTHENTICATED,
+} from "@/lib/api-auth"
 import { canRead, canWrite } from "@/lib/auth"
 import { contract } from "@/lib/contract"
 import { namespaceService } from "@/lib/namespace-service"
@@ -377,11 +383,88 @@ const handler = createNextHandler(
   }
 )
 
+/** Far above what 5000 sync entries take, but bounded. */
+const MAX_BODY_BYTES = 8 * 1024 * 1024
+
+function errorResponse(status: number, error: string) {
+  return Response.json({ error }, { status })
+}
+
+const BODY_TOO_LARGE = () =>
+  errorResponse(413, `Request bodies are limited to ${MAX_BODY_BYTES} bytes`)
+
+/** The body, or null once it grows past `MAX_BODY_BYTES`. */
+async function readBody(
+  body: ReadableStream<Uint8Array>
+): Promise<Uint8Array | null> {
+  const reader = body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel()
+      return null
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
+}
+
+/**
+ * ts-rest reads and validates the whole body before any handler runs, so
+ * a body is only read here, within a size limit, and only for a caller with
+ * a valid token. The handlers still authorize the operation itself.
+ */
+async function guardedHandler(request: NextRequest): Promise<Response> {
+  if (request.body === null) return handler(request)
+
+  const caller = await resolveCaller(
+    request.headers.get("authorization") ?? undefined
+  )
+  if (!caller) {
+    return Response.json(UNAUTHENTICATED.body, {
+      status: UNAUTHENTICATED.status,
+    })
+  }
+  if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) {
+    return BODY_TOO_LARGE()
+  }
+  const bytes = await readBody(request.body)
+  if (bytes === null) return BODY_TOO_LARGE()
+  const body = new TextDecoder().decode(bytes)
+  // ts-rest answers a body it can't parse with a 500
+  if (request.headers.get("content-type")?.includes("json")) {
+    try {
+      JSON.parse(body)
+    } catch {
+      return errorResponse(400, "The request body is not valid JSON")
+    }
+  }
+
+  return handler(
+    new NextRequest(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body,
+      signal: request.signal,
+    })
+  )
+}
+
 export {
+  guardedHandler as DELETE,
   handler as GET,
-  handler as POST,
-  handler as PUT,
-  handler as PATCH,
-  handler as DELETE,
   handler as OPTIONS,
+  guardedHandler as PATCH,
+  guardedHandler as POST,
+  guardedHandler as PUT,
 }
