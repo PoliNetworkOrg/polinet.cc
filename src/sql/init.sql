@@ -75,16 +75,27 @@ CREATE INDEX IF NOT EXISTS idx_alias_url_id ON url_aliases(url_id);
 -- Databases created before namespaces have codes that are unique globally.
 -- Run once, when the namespace column is missing: the column is added and the
 -- global UNIQUE constraint replaced by the per-namespace indexes below, in the
--- same transaction.
+-- same transaction. IF NOT EXISTS covers a second instance starting at once.
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'urls' AND column_name = 'namespace') THEN
-    ALTER TABLE urls ADD COLUMN namespace VARCHAR(8) REFERENCES namespaces(name);
+    ALTER TABLE urls ADD COLUMN IF NOT EXISTS namespace VARCHAR(8) REFERENCES namespaces(name);
     ALTER TABLE urls DROP CONSTRAINT IF EXISTS urls_short_code_key;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'url_aliases' AND column_name = 'namespace') THEN
-    ALTER TABLE url_aliases ADD COLUMN namespace VARCHAR(8) REFERENCES namespaces(name);
+    ALTER TABLE url_aliases ADD COLUMN IF NOT EXISTS namespace VARCHAR(8) REFERENCES namespaces(name);
     ALTER TABLE url_aliases DROP CONSTRAINT IF EXISTS url_aliases_alias_code_key;
+  END IF;
+END $$;
+
+-- The constraints dropped above were created unnamed, so their names are
+-- Postgres' defaults. Should a database carry them under another name, a
+-- global UNIQUE would silently survive and reject namespaced codes: stop the
+-- start instead, so it gets dropped by hand.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_schema = tc.constraint_schema AND ccu.constraint_name = tc.constraint_name WHERE tc.table_schema = current_schema() AND tc.constraint_type = 'UNIQUE' AND ((tc.table_name = 'urls' AND ccu.column_name = 'short_code') OR (tc.table_name = 'url_aliases' AND ccu.column_name = 'alias_code')) AND (SELECT COUNT(*) FROM information_schema.constraint_column_usage other WHERE other.constraint_schema = tc.constraint_schema AND other.constraint_name = tc.constraint_name) = 1) THEN
+    RAISE EXCEPTION 'A UNIQUE constraint on urls.short_code or url_aliases.alias_code alone is left: drop it, codes are unique per namespace';
   END IF;
 END $$;
 
