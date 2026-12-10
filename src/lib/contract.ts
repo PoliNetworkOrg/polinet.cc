@@ -3,14 +3,22 @@ import z from "zod"
 import {
   AliasStatsResult,
   GetUrlsQueryParams,
+  NamespaceRecord,
   PaginatedUrlsResponse,
+  SyncResult,
   URLRecord,
 } from "./schemas"
 import {
   aliasSchema,
+  createNamespaceSchema,
   createUrlSchema,
+  MAX_SYNC_ENTRIES,
+  namespacedUrlPathParams,
+  namespacePathParams,
+  syncNamespaceSchema,
   tagSchema,
   updateUrlSchema,
+  upsertNamespacedUrlSchema,
 } from "./validations"
 
 const c = initContract()
@@ -34,6 +42,10 @@ const AuthHeaders = z.object({
 
 const READ_DESCRIPTION = "Requires a viewer or admin API token."
 const WRITE_DESCRIPTION = "Requires an admin API token."
+const NAMESPACE_READ_DESCRIPTION =
+  "Requires a viewer or admin API token, or a service token of this namespace."
+const NAMESPACE_WRITE_DESCRIPTION =
+  "Requires a service token of this namespace, or an admin API token when no service token manages the namespace."
 
 export const contract = c.router(
   {
@@ -170,6 +182,96 @@ export const contract = c.router(
       },
       summary: "Remove a tag from a URL",
       description: WRITE_DESCRIPTION,
+    },
+    getNamespaces: {
+      method: "GET",
+      path: "/namespaces",
+      responses: {
+        200: z.array(NamespaceRecord),
+        403: APIError,
+      },
+      summary: "List namespaces",
+      description: READ_DESCRIPTION,
+    },
+    createNamespace: {
+      method: "POST",
+      path: "/namespaces",
+      body: createNamespaceSchema,
+      responses: {
+        201: NamespaceRecord,
+        400: APIError,
+        403: APIError,
+      },
+      summary: "Create a namespace",
+      description: `${WRITE_DESCRIPTION} Names must not be reserved by the app or match a root short code.`,
+    },
+    getNamespacedUrls: {
+      method: "GET",
+      path: "/namespaces/:namespace/urls",
+      pathParams: namespacePathParams,
+      query: GetUrlsQueryParams,
+      responses: {
+        200: PaginatedUrlsResponse,
+        403: APIError,
+        404: APIError,
+      },
+      summary: "Get the URLs of a namespace with pagination and filters",
+      description: NAMESPACE_READ_DESCRIPTION,
+    },
+    getNamespacedUrl: {
+      method: "GET",
+      path: "/namespaces/:namespace/urls/:shortCode",
+      pathParams: namespacedUrlPathParams,
+      responses: {
+        200: URLRecord,
+        403: APIError,
+        404: APIError,
+      },
+      summary: "Get a URL of a namespace by short code",
+      description: NAMESPACE_READ_DESCRIPTION,
+    },
+    upsertNamespacedUrl: {
+      method: "PUT",
+      path: "/namespaces/:namespace/urls/:shortCode",
+      pathParams: namespacedUrlPathParams,
+      body: upsertNamespacedUrlSchema,
+      responses: {
+        200: URLRecord.describe("Updated, or already as requested"),
+        201: URLRecord.describe("Created"),
+        400: APIError,
+        403: APIError,
+        404: APIError,
+      },
+      summary: "Create or update a URL of a namespace",
+      description: `${NAMESPACE_WRITE_DESCRIPTION} Idempotent: tags are replaced, while the click count, creation time and aliases are kept.`,
+    },
+    deleteNamespacedUrl: {
+      method: "DELETE",
+      path: "/namespaces/:namespace/urls/:shortCode",
+      pathParams: namespacedUrlPathParams,
+      body: c.noBody(),
+      responses: {
+        204: z.void(),
+        403: APIError,
+        404: APIError,
+      },
+      summary: "Delete a URL of a namespace",
+      description: `${NAMESPACE_WRITE_DESCRIPTION} Idempotent: answers 204 whether or not the URL existed, 404 only for an unknown namespace.`,
+    },
+    syncNamespace: {
+      method: "POST",
+      path: "/namespaces/:namespace/sync",
+      pathParams: namespacePathParams,
+      body: syncNamespaceSchema,
+      responses: {
+        200: SyncResult,
+        400: APIError,
+        403: APIError,
+        404: APIError,
+        413: APIError,
+      },
+      summary: "Bring a namespace in line with a list of URLs",
+      description: `${NAMESPACE_WRITE_DESCRIPTION} Upserts every entry in one transaction and, with \`prune\`, deletes every other URL of the namespace. All or nothing. At most ${MAX_SYNC_ENTRIES} entries (413 beyond).`,
     },
   },
   {
