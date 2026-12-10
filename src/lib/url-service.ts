@@ -1,5 +1,7 @@
 import { nanoid } from "nanoid"
 import type { PoolClient } from "pg"
+import { lockCodes, type QueryClient, sameNamespace } from "./code-locks"
+import { isReservedName, normalizeCode } from "./codes"
 import { getPool } from "./db"
 import {
   type AliasRecord,
@@ -11,11 +13,17 @@ import {
   type UrlRecord,
 } from "./schemas"
 
-type QueryClient = Pick<PoolClient, "query">
-
-/** A code is already taken: the only service error that is the caller's fault. */
+/** A code is taken or reserved: the caller's fault, shown to them as is. */
 export class CodeConflictError extends Error {
   name = "CodeConflictError"
+}
+
+/** The namespace a URL was addressed in doesn't exist. */
+export class NamespaceNotFoundError extends Error {
+  name = "NamespaceNotFoundError"
+  constructor(namespace: string) {
+    super(`Namespace "${namespace}" does not exist`)
+  }
 }
 
 /** Where a code points: the URL, and the alias row when it isn't the primary. */
@@ -25,23 +33,12 @@ export type ClickTarget = {
   aliasId: number | null
 }
 
-// pg_advisory_xact_lock(int4, int4): the first key keeps these locks apart
-// from any other advisory lock on the database
-const CODE_LOCK_CLASS = 0x706e6363 // "pncc"
-
-/** 32-bit FNV-1a of the code, as a signed int4 for the advisory lock key. */
-function codeLockKey(code: string): number {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < code.length; i++) {
-    hash ^= code.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return hash | 0
-}
-
 /*
  * Lock order, to keep concurrent writers from deadlocking: the urls row
  * (FOR UPDATE) first, then code locks (sorted), then url_aliases rows.
+ *
+ * Every method takes an optional namespace, null being the root. Codes are
+ * unique per namespace, and an alias lives in its URL's namespace.
  */
 
 export class UrlService {
@@ -51,39 +48,38 @@ export class UrlService {
     originalUrl: string,
     customShortCode?: string,
     tags?: string[],
-    aliases?: string[]
+    aliases?: string[],
+    namespace: string | null = null
   ): Promise<UrlRecord> {
     const client = await this.pool.connect()
 
     try {
       await client.query("BEGIN")
 
-      let shortCode: string
-      let isCustom = true
+      const isCustom = Boolean(customShortCode)
+      const shortCode = normalizeCode(customShortCode || nanoid(8), namespace)
+      const aliasCodes = (aliases ?? []).map((a) => normalizeCode(a, namespace))
 
-      if (customShortCode) {
-        shortCode = customShortCode
-      } else {
-        shortCode = nanoid(8)
-        isCustom = false
+      if (namespace !== null) {
+        await this.assertNamespaceExists(client, namespace)
       }
-      await this.lockCodes(client, [shortCode, ...(aliases ?? [])])
+      await lockCodes(client, namespace, [shortCode, ...aliasCodes])
       // also for a random code: urls.short_code is UNIQUE, but nothing in the
       // database stops it from matching an existing alias
-      await this.assertCodeAvailable(client, shortCode)
+      await this.assertCodeAvailable(client, namespace, shortCode)
 
       const result = await client.query(
         `
-          INSERT INTO urls (original_url, short_code, is_custom)
-          VALUES ($1, $2, $3)
+          INSERT INTO urls (original_url, short_code, is_custom, namespace)
+          VALUES ($1, $2, $3, $4)
           RETURNING *
         `,
-        [originalUrl, shortCode, isCustom]
+        [originalUrl, shortCode, isCustom, namespace]
       )
       const urlRecord = result.rows[0]
 
       await this.syncTags(client, urlRecord.id, tags ?? [])
-      await this.syncAliases(client, urlRecord.id, aliases ?? [])
+      await this.syncAliases(client, urlRecord.id, namespace, aliasCodes)
       const fullRecord = await this.attachAll(client, urlRecord)
 
       await client.query("COMMIT")
@@ -102,10 +98,14 @@ export class UrlService {
    * record `/urls/:shortCode` is; aliases only resolve in the redirect
    * (`resolveClickTarget`).
    */
-  async getUrlByShortCode(shortCode: string): Promise<UrlRecord | null> {
+  async getUrlByShortCode(
+    shortCode: string,
+    namespace: string | null = null
+  ): Promise<UrlRecord | null> {
     const result = await this.pool.query(
-      "SELECT * FROM urls WHERE short_code = $1",
-      [shortCode]
+      `SELECT * FROM urls
+       WHERE short_code = $1 AND ${sameNamespace("namespace", "$2")}`,
+      [normalizeCode(shortCode, namespace), namespace]
     )
     if (!result.rows[0]) return null
     return this.attachAll(this.pool, result.rows[0])
@@ -113,23 +113,25 @@ export class UrlService {
 
   /**
    * Resolves a code (primary or alias) to the destination for a redirect.
-   * A primary code wins if a code ever ends up in both tables. Aliases are
-   * root-level codes only: when namespaces land (#45) this must keep
-   * matching root URLs only.
+   * A primary code wins if a code ever ends up in both tables.
    */
-  async resolveClickTarget(code: string): Promise<ClickTarget | null> {
+  async resolveClickTarget(
+    code: string,
+    namespace: string | null = null
+  ): Promise<ClickTarget | null> {
     const result = await this.pool.query(
       `SELECT * FROM (
          SELECT id AS url_id, original_url, NULL::int AS alias_id, 0 AS rank
-         FROM urls WHERE short_code = $1
+         FROM urls
+         WHERE short_code = $1 AND ${sameNamespace("namespace", "$2")}
          UNION ALL
          SELECT u.id, u.original_url, a.id, 1
          FROM url_aliases a JOIN urls u ON u.id = a.url_id
-         WHERE a.alias_code = $1
+         WHERE a.alias_code = $1 AND ${sameNamespace("a.namespace", "$2")}
        ) matches
        ORDER BY rank
        LIMIT 1`,
-      [code]
+      [normalizeCode(code, namespace), namespace]
     )
     const row = result.rows[0]
     if (!row) return null
@@ -140,10 +142,12 @@ export class UrlService {
     }
   }
 
+  /** Lists one namespace only, the root unless `namespace` is given. */
   async getAllUrls(
-    options: Partial<GetUrlsQueryParams>
+    options: Partial<GetUrlsQueryParams> & { namespace?: string | null }
   ): Promise<PaginatedUrlsResponse> {
     const {
+      namespace = null,
       page = 1,
       limit = 10,
       search,
@@ -163,13 +167,15 @@ export class UrlService {
       : "created_at"
 
     const offset = (page - 1) * limit
-    // $1 = no-search flag, $2 = search pattern,
-    // $3 = no-customOnly flag, $4 = tag filter (null = all), $5 = limit, $6 = offset
+    // $1 = no-search flag, $2 = search pattern, $3 = no-customOnly flag,
+    // $4 = tag filter (null = all), $5 = namespace (null = root),
+    // $6 = limit, $7 = offset
     const queryParams = [
       !search,
       `%${search}%`,
       !customOnly,
       tag ?? null,
+      namespace,
       limit,
       offset,
     ]
@@ -189,6 +195,7 @@ export class UrlService {
         ))
         AND ($3 OR u.is_custom = TRUE)
         AND ($4::text IS NULL OR mt.tag_name IS NOT NULL)
+        AND ${sameNamespace("u.namespace", "$5")}
     `
 
     const [dataResult, totals] = await Promise.all([
@@ -196,13 +203,13 @@ export class UrlService {
         `
           SELECT u.* ${fromAndWhere}
           ORDER BY ${sb} ${sortOrder === "asc" ? "ASC" : "DESC"}
-          LIMIT $5 OFFSET $6
+          LIMIT $6 OFFSET $7
         `,
         queryParams
       ),
       this.pool.query(
         `SELECT COUNT(*) ${fromAndWhere}`,
-        queryParams.slice(0, 4)
+        queryParams.slice(0, 5)
       ),
     ])
 
@@ -237,16 +244,29 @@ export class UrlService {
       addAliases?: string[]
       removeAliases?: string[]
       newShortCode?: string
+      namespace?: string | null
     } = {}
   ): Promise<UrlRecord | null> {
+    const namespace = options.namespace ?? null
+    const normalize = (codes?: string[]) =>
+      codes?.map((code) => normalizeCode(code, namespace))
+    const code = normalizeCode(shortCode, namespace)
+    const newShortCode =
+      options.newShortCode && normalizeCode(options.newShortCode, namespace)
+    const aliases = normalize(options.aliases)
+    const addAliases = normalize(options.addAliases)
+    const removeAliases = normalize(options.removeAliases)
+
     const client = await this.pool.connect()
 
     try {
       await client.query("BEGIN")
 
       const lockedUrl = await client.query(
-        "SELECT id FROM urls WHERE short_code = $1 FOR UPDATE",
-        [shortCode]
+        `SELECT id FROM urls
+         WHERE short_code = $1 AND ${sameNamespace("namespace", "$2")}
+         FOR UPDATE`,
+        [code, namespace]
       )
       if (!lockedUrl.rows[0]) {
         await client.query("COMMIT")
@@ -254,13 +274,13 @@ export class UrlService {
       }
       const urlId: number = lockedUrl.rows[0].id
 
-      await this.lockCodes(client, [
-        ...(options.newShortCode ? [options.newShortCode] : []),
-        ...(options.aliases ?? []),
-        ...(options.addAliases ?? []),
+      await lockCodes(client, namespace, [
+        ...(newShortCode ? [newShortCode] : []),
+        ...(aliases ?? []),
+        ...(addAliases ?? []),
       ])
-      if (options.newShortCode && options.newShortCode !== shortCode) {
-        await this.renameWithClient(client, urlId, options.newShortCode)
+      if (newShortCode && newShortCode !== code) {
+        await this.renameWithClient(client, urlId, namespace, newShortCode)
       }
 
       const result = await client.query(
@@ -274,19 +294,19 @@ export class UrlService {
       )
 
       await this.syncTags(client, urlId, tags)
-      if (options.aliases) {
-        await this.syncAliases(client, urlId, options.aliases)
+      if (aliases) {
+        await this.syncAliases(client, urlId, namespace, aliases)
       }
-      if (options.addAliases || options.removeAliases) {
+      if (addAliases || removeAliases) {
         const current = new Set(
           await this.getAliasesForUrlWithClient(client, urlId)
         )
-        for (const alias of options.addAliases ?? []) {
+        for (const alias of addAliases ?? []) {
           if (!current.has(alias)) {
-            await this.addAliasWithClient(client, urlId, alias)
+            await this.addAliasWithClient(client, urlId, namespace, alias)
           }
         }
-        for (const alias of options.removeAliases ?? []) {
+        for (const alias of removeAliases ?? []) {
           if (current.has(alias)) {
             await this.removeAliasWithClient(client, urlId, alias)
           }
@@ -306,15 +326,20 @@ export class UrlService {
 
   /** Renames the primary short code, rejecting collisions with any other code. */
   async renameShortCode(
-    oldCode: string,
-    newCode: string
+    oldShortCode: string,
+    newShortCode: string,
+    namespace: string | null = null
   ): Promise<UrlRecord | null> {
+    const oldCode = normalizeCode(oldShortCode, namespace)
+    const newCode = normalizeCode(newShortCode, namespace)
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
       const locked = await client.query(
-        "SELECT id FROM urls WHERE short_code = $1 FOR UPDATE",
-        [oldCode]
+        `SELECT id FROM urls
+         WHERE short_code = $1 AND ${sameNamespace("namespace", "$2")}
+         FOR UPDATE`,
+        [oldCode, namespace]
       )
       if (!locked.rows[0]) {
         await client.query("ROLLBACK")
@@ -322,7 +347,7 @@ export class UrlService {
       }
       const urlId: number = locked.rows[0].id
       if (oldCode !== newCode) {
-        await this.renameWithClient(client, urlId, newCode)
+        await this.renameWithClient(client, urlId, namespace, newCode)
       }
       const result = await client.query("SELECT * FROM urls WHERE id = $1", [
         urlId,
@@ -341,6 +366,7 @@ export class UrlService {
   private async renameWithClient(
     client: QueryClient,
     urlId: number,
+    namespace: string | null,
     newCode: string
   ): Promise<void> {
     const ownAlias = await client.query(
@@ -352,7 +378,7 @@ export class UrlService {
         `"${newCode}" is already an alias of this URL — use "set as primary" instead of renaming.`
       )
     }
-    await this.assertCodeAvailable(client, newCode)
+    await this.assertCodeAvailable(client, namespace, newCode)
     await client.query(
       `UPDATE urls
        SET short_code = $1, is_custom = TRUE, updated_at = CURRENT_TIMESTAMP
@@ -362,27 +388,10 @@ export class UrlService {
   }
 
   /**
-   * Takes a transaction-scoped lock per code, in a fixed order. Paths that
-   * claim several codes take them all upfront, so two transactions claiming
-   * the same codes can't deadlock.
-   */
-  private async lockCodes(client: QueryClient, codes: string[]) {
-    const keys = [...new Set(codes.map((c) => c.trim()).filter(Boolean))]
-      .map(codeLockKey)
-      .sort((a, b) => a - b)
-    for (const key of new Set(keys)) {
-      await client.query("SELECT pg_advisory_xact_lock($1, $2)", [
-        CODE_LOCK_CLASS,
-        key,
-      ])
-    }
-  }
-
-  /**
    * Throws a CodeConflictError when `code` is already a primary short code or
-   * an alias. Every root-level code (new URL, alias, rename) is claimed
-   * through here, so this is where namespace scoping and reserved names (#45)
-   * belong.
+   * an alias in `namespace`, or, at the root, when it is reserved or names a
+   * namespace. Every code (new URL, alias, rename) is claimed through here.
+   * `NamespaceService.createNamespace` checks the other direction.
    *
    * The two tables can't share a UNIQUE constraint, so the check holds a lock
    * on the code until the transaction ends: it must run inside the
@@ -390,15 +399,34 @@ export class UrlService {
    */
   private async assertCodeAvailable(
     client: QueryClient,
+    namespace: string | null,
     code: string
   ): Promise<void> {
-    await this.lockCodes(client, [code])
+    await lockCodes(client, namespace, [code])
+    if (namespace === null) {
+      if (isReservedName(code)) {
+        throw new CodeConflictError(
+          `Short code "${code}" is reserved by the app. Please choose a different one.`
+        )
+      }
+      const ns = await client.query(
+        "SELECT 1 FROM namespaces WHERE name = $1",
+        [code.toLowerCase()]
+      )
+      if (ns.rows[0]) {
+        throw new CodeConflictError(
+          `Short code "${code}" is the name of a namespace. Please choose a different one.`
+        )
+      }
+    }
     const existing = await client.query(
-      `SELECT 1 FROM urls WHERE short_code = $1
+      `SELECT 1 FROM urls
+       WHERE short_code = $1 AND ${sameNamespace("namespace", "$2")}
        UNION ALL
-       SELECT 1 FROM url_aliases WHERE alias_code = $1
+       SELECT 1 FROM url_aliases
+       WHERE alias_code = $1 AND ${sameNamespace("namespace", "$2")}
        LIMIT 1`,
-      [code]
+      [code, namespace]
     )
     if (existing.rows[0]) {
       throw new CodeConflictError(
@@ -407,24 +435,43 @@ export class UrlService {
     }
   }
 
-  async deleteUrl(shortCode: string): Promise<boolean> {
-    const query = "DELETE FROM urls WHERE short_code = $1"
-    const result = await this.pool.query(query, [shortCode])
+  private async assertNamespaceExists(
+    client: QueryClient,
+    namespace: string
+  ): Promise<void> {
+    const result = await client.query(
+      "SELECT 1 FROM namespaces WHERE name = $1",
+      [namespace]
+    )
+    if (!result.rows[0]) throw new NamespaceNotFoundError(namespace)
+  }
+
+  async deleteUrl(
+    shortCode: string,
+    namespace: string | null = null
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      `DELETE FROM urls
+       WHERE short_code = $1 AND ${sameNamespace("namespace", "$2")}`,
+      [normalizeCode(shortCode, namespace), namespace]
+    )
     return (result.rowCount ?? 0) > 0
   }
 
   /** Resolves `code` and records a click on it, if it exists. */
-  async incrementClickCount(code: string): Promise<void> {
-    const target = await this.resolveClickTarget(code)
+  async incrementClickCount(
+    code: string,
+    namespace: string | null = null
+  ): Promise<void> {
+    const target = await this.resolveClickTarget(code, namespace)
     if (target) await this.recordClick(target)
   }
 
   /**
    * Counts a click on a resolved target: the URL's total always, plus the
    * alias's own counter or the primary code's last-click time. Addressed by
-   * id, not code, so it still hits one row once codes are only unique per
-   * namespace (#45). A primary click is a single statement, as the redirect
-   * shares the pool.
+   * id, not code, as codes are only unique per namespace. A primary click is
+   * a single statement, as the redirect shares the pool.
    */
   async recordClick(target: ClickTarget): Promise<void> {
     if (target.aliasId === null) {
@@ -469,31 +516,45 @@ export class UrlService {
 
   /** Returns false when the URL doesn't exist. */
   async addAlias(urlId: number, aliasCode: string): Promise<boolean> {
-    return this.inUrlTransaction(urlId, async (client) => {
-      await this.addAliasWithClient(client, urlId, aliasCode)
+    return this.inUrlTransaction(urlId, async (client, namespace) => {
+      await this.addAliasWithClient(
+        client,
+        urlId,
+        namespace,
+        normalizeCode(aliasCode, namespace)
+      )
       return true
     })
   }
 
   async removeAlias(urlId: number, aliasCode: string): Promise<boolean> {
-    return this.inUrlTransaction(urlId, (client) =>
-      this.removeAliasWithClient(client, urlId, aliasCode)
+    return this.inUrlTransaction(urlId, (client, namespace) =>
+      this.removeAliasWithClient(
+        client,
+        urlId,
+        normalizeCode(aliasCode, namespace)
+      )
     )
   }
 
-  /** Runs `fn` in a transaction holding the URL's row lock; false if missing. */
+  /**
+   * Runs `fn` in a transaction holding the URL's row lock, with the URL's
+   * namespace; false if the URL is missing.
+   */
   private async inUrlTransaction(
     urlId: number,
-    fn: (client: PoolClient) => Promise<boolean>
+    fn: (client: PoolClient, namespace: string | null) => Promise<boolean>
   ): Promise<boolean> {
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
       const locked = await client.query(
-        "SELECT 1 FROM urls WHERE id = $1 FOR UPDATE",
+        "SELECT namespace FROM urls WHERE id = $1 FOR UPDATE",
         [urlId]
       )
-      const result = locked.rows[0] ? await fn(client) : false
+      const result = locked.rows[0]
+        ? await fn(client, locked.rows[0].namespace ?? null)
+        : false
       await client.query("COMMIT")
       return result
     } catch (error) {
@@ -514,7 +575,10 @@ export class UrlService {
    * code are derived from those: total - aliases - removed aliases. One
    * statement, so all counters come from the same snapshot.
    */
-  async getAliasStats(shortCode: string): Promise<AliasStatsResult | null> {
+  async getAliasStats(
+    shortCode: string,
+    namespace: string | null = null
+  ): Promise<AliasStatsResult | null> {
     const result = await this.pool.query(
       `SELECT u.click_count, u.primary_last_clicked_at,
               u.removed_alias_click_count,
@@ -524,9 +588,9 @@ export class UrlService {
               a.created_at AS alias_created_at
        FROM urls u
        LEFT JOIN url_aliases a ON a.url_id = u.id
-       WHERE u.short_code = $1
+       WHERE u.short_code = $1 AND ${sameNamespace("u.namespace", "$2")}
        ORDER BY a.created_at`,
-      [shortCode]
+      [normalizeCode(shortCode, namespace), namespace]
     )
     const first = result.rows[0]
     if (!first) return null
@@ -569,7 +633,7 @@ export class UrlService {
       await client.query("BEGIN")
 
       const urlRes = await client.query(
-        `SELECT short_code, click_count, primary_last_clicked_at,
+        `SELECT short_code, namespace, click_count, primary_last_clicked_at,
                 removed_alias_click_count
          FROM urls WHERE id = $1 FOR UPDATE`,
         [urlId]
@@ -578,6 +642,8 @@ export class UrlService {
         await client.query("ROLLBACK")
         return null
       }
+      const namespace: string | null = urlRes.rows[0].namespace ?? null
+      const promoted = normalizeCode(aliasCode, namespace)
       const oldPrimary: string = urlRes.rows[0].short_code
       const totalClicks: number = urlRes.rows[0].click_count
       const removedClicks = Number(urlRes.rows[0].removed_alias_click_count)
@@ -586,7 +652,7 @@ export class UrlService {
 
       const aliasRes = await client.query(
         "SELECT id, last_clicked_at FROM url_aliases WHERE url_id = $1 AND alias_code = $2 FOR UPDATE",
-        [urlId, aliasCode]
+        [urlId, promoted]
       )
       if (!aliasRes.rows[0]) {
         await client.query("ROLLBACK")
@@ -612,9 +678,10 @@ export class UrlService {
       // derived direct-click history and last-click time. The promoted
       // alias's clicks become the primary's once its row is gone.
       await client.query(
-        `INSERT INTO url_aliases (url_id, alias_code, click_count, last_clicked_at)
-         VALUES ($1, $2, $3, $4)`,
-        [urlId, oldPrimary, directClicks, primaryLastClickedAt]
+        `INSERT INTO url_aliases
+           (url_id, alias_code, namespace, click_count, last_clicked_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [urlId, oldPrimary, namespace, directClicks, primaryLastClickedAt]
       )
 
       await client.query("DELETE FROM url_aliases WHERE id = $1", [oldAliasId])
@@ -624,7 +691,7 @@ export class UrlService {
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $3
          RETURNING *`,
-        [aliasCode, aliasLastClickedAt, urlId]
+        [promoted, aliasLastClickedAt, urlId]
       )
       const record = await this.attachAll(client, updated.rows[0])
 
@@ -642,6 +709,7 @@ export class UrlService {
   private async syncAliases(
     client: QueryClient,
     urlId: number,
+    namespace: string | null,
     aliases: string[]
   ): Promise<void> {
     const current = new Set(
@@ -651,7 +719,7 @@ export class UrlService {
 
     for (const alias of next) {
       if (!current.has(alias)) {
-        await this.addAliasWithClient(client, urlId, alias)
+        await this.addAliasWithClient(client, urlId, namespace, alias)
       }
     }
     for (const alias of current) {
@@ -661,15 +729,17 @@ export class UrlService {
     }
   }
 
+  /** `namespace` must be the URL's: callers hold its row lock. */
   private async addAliasWithClient(
     client: QueryClient,
     urlId: number,
+    namespace: string | null,
     aliasCode: string
   ): Promise<void> {
-    await this.assertCodeAvailable(client, aliasCode)
+    await this.assertCodeAvailable(client, namespace, aliasCode)
     await client.query(
-      "INSERT INTO url_aliases (url_id, alias_code) VALUES ($1, $2)",
-      [urlId, aliasCode]
+      "INSERT INTO url_aliases (url_id, alias_code, namespace) VALUES ($1, $2, $3)",
+      [urlId, aliasCode, namespace]
     )
   }
 

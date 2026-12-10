@@ -4,11 +4,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { newTestDb } from "@/test/pg-mem"
 
 const SCHEMA_SQL = `
+  CREATE TABLE namespaces (
+    name VARCHAR(8) PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  );
+
   CREATE TABLE urls (
     id SERIAL PRIMARY KEY,
     is_custom BOOLEAN NOT NULL DEFAULT FALSE,
     original_url TEXT NOT NULL,
-    short_code VARCHAR(25) UNIQUE NOT NULL,
+    short_code VARCHAR(25) NOT NULL,
+    namespace VARCHAR(8) REFERENCES namespaces(name),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     click_count INTEGER DEFAULT 0,
@@ -20,11 +27,18 @@ const SCHEMA_SQL = `
   CREATE TABLE url_aliases (
     id SERIAL PRIMARY KEY,
     url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
-    alias_code VARCHAR(25) UNIQUE NOT NULL,
+    alias_code VARCHAR(25) NOT NULL,
+    namespace VARCHAR(8) REFERENCES namespaces(name),
     click_count INTEGER NOT NULL DEFAULT 0,
     last_clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   );
+
+  -- init.sql uses partial unique indexes (one for the root, one per
+  -- namespace). pg-mem answers lookups from a partial index without checking
+  -- its WHERE, hiding namespaced rows, so the tests settle for these.
+  CREATE UNIQUE INDEX idx_urls_namespace_short_code ON urls(namespace, short_code);
+  CREATE UNIQUE INDEX idx_aliases_namespace_alias_code ON url_aliases(namespace, alias_code);
 
   CREATE TABLE url_tags (
     url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,

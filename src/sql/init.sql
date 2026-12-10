@@ -1,8 +1,19 @@
+-- Second-level prefixes (`/<name>/<code>`) a service can own without
+-- colliding with hand-made links. Names are lower-case; a URL or alias whose
+-- namespace is NULL lives at the root.
+CREATE TABLE IF NOT EXISTS namespaces (
+  name VARCHAR(8) PRIMARY KEY,
+  description TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- short_code is unique per namespace: see the indexes after url_aliases.
 CREATE TABLE IF NOT EXISTS urls (
   id SERIAL PRIMARY KEY,
   is_custom BOOLEAN NOT NULL DEFAULT FALSE,
   original_url TEXT NOT NULL,
-  short_code VARCHAR(25) UNIQUE NOT NULL,
+  short_code VARCHAR(25) NOT NULL,
+  namespace VARCHAR(8) REFERENCES namespaces(name),
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   click_count INTEGER DEFAULT 0
@@ -48,17 +59,45 @@ END $$;
 
 -- Alternate short codes that redirect to the same URL. urls.click_count stays
 -- the total across the primary code and every alias; each alias also keeps
--- its own counter.
+-- its own counter. An alias lives in its URL's namespace.
 CREATE TABLE IF NOT EXISTS url_aliases (
   id SERIAL PRIMARY KEY,
   url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
-  alias_code VARCHAR(25) UNIQUE NOT NULL,
+  alias_code VARCHAR(25) NOT NULL,
+  namespace VARCHAR(8) REFERENCES namespaces(name),
   click_count INTEGER NOT NULL DEFAULT 0,
   last_clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_alias_url_id ON url_aliases(url_id);
+
+-- Databases created before namespaces have codes that are unique globally.
+-- Run once, when the namespace column is missing: the column is added and the
+-- global UNIQUE constraint replaced by the per-namespace indexes below, in the
+-- same transaction.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'urls' AND column_name = 'namespace') THEN
+    ALTER TABLE urls ADD COLUMN namespace VARCHAR(8) REFERENCES namespaces(name);
+    ALTER TABLE urls DROP CONSTRAINT IF EXISTS urls_short_code_key;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'url_aliases' AND column_name = 'namespace') THEN
+    ALTER TABLE url_aliases ADD COLUMN namespace VARCHAR(8) REFERENCES namespaces(name);
+    ALTER TABLE url_aliases DROP CONSTRAINT IF EXISTS url_aliases_alias_code_key;
+  END IF;
+END $$;
+
+-- NULL never equals NULL in a UNIQUE index, so the root gets its own.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_urls_root_short_code ON urls(short_code) WHERE namespace IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_urls_namespace_short_code ON urls(namespace, short_code) WHERE namespace IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_root_alias_code ON url_aliases(alias_code) WHERE namespace IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_namespace_alias_code ON url_aliases(namespace, alias_code) WHERE namespace IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_alias_code ON url_aliases(alias_code);
 
 -- Personal API tokens used to authenticate REST API requests, plus one
 -- special "session" token per user that lets the /admin dashboard itself

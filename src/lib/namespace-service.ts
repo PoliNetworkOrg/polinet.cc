@@ -1,0 +1,86 @@
+import { lockCodes } from "./code-locks"
+import { isReservedName, NAMESPACE_NAME_PATTERN } from "./codes"
+import { getPool } from "./db"
+import { NamespaceRecord } from "./schemas"
+import { CodeConflictError } from "./url-service"
+
+export class NamespaceService {
+  private pool = getPool()
+
+  async listNamespaces(): Promise<NamespaceRecord[]> {
+    const result = await this.pool.query(
+      "SELECT name, description, created_at FROM namespaces ORDER BY name"
+    )
+    return result.rows.map((row) => NamespaceRecord.parse(row))
+  }
+
+  async getNamespace(name: string): Promise<NamespaceRecord | null> {
+    const result = await this.pool.query(
+      "SELECT name, description, created_at FROM namespaces WHERE name = $1",
+      [name]
+    )
+    return result.rows[0] ? NamespaceRecord.parse(result.rows[0]) : null
+  }
+
+  /**
+   * Registers a namespace. Its name must not be reserved by the app nor match
+   * a root code or alias in any case, which `/<name>` would otherwise serve.
+   */
+  async createNamespace(
+    name: string,
+    description = ""
+  ): Promise<NamespaceRecord> {
+    if (!NAMESPACE_NAME_PATTERN.test(name)) {
+      throw new CodeConflictError(
+        `Namespace "${name}" must be 1 to 8 lower-case letters or digits.`
+      )
+    }
+    if (isReservedName(name)) {
+      throw new CodeConflictError(`Namespace "${name}" is reserved by the app.`)
+    }
+
+    const client = await this.pool.connect()
+    try {
+      await client.query("BEGIN")
+      // the lock a root code with this name takes, so neither can slip in
+      // while the other is checked
+      await lockCodes(client, null, [name])
+
+      const existing = await client.query(
+        "SELECT 1 FROM namespaces WHERE name = $1",
+        [name]
+      )
+      if (existing.rows[0]) {
+        throw new CodeConflictError(`Namespace "${name}" already exists.`)
+      }
+      const rootCode = await client.query(
+        `SELECT 1 FROM urls WHERE namespace IS NULL AND lower(short_code) = $1
+         UNION ALL
+         SELECT 1 FROM url_aliases
+         WHERE namespace IS NULL AND lower(alias_code) = $1
+         LIMIT 1`,
+        [name]
+      )
+      if (rootCode.rows[0]) {
+        throw new CodeConflictError(
+          `Namespace "${name}" would clash with an existing root short code or alias.`
+        )
+      }
+
+      const result = await client.query(
+        `INSERT INTO namespaces (name, description) VALUES ($1, $2)
+         RETURNING name, description, created_at`,
+        [name, description]
+      )
+      await client.query("COMMIT")
+      return NamespaceRecord.parse(result.rows[0])
+    } catch (error) {
+      await client.query("ROLLBACK")
+      throw error
+    } finally {
+      client.release()
+    }
+  }
+}
+
+export const namespaceService = new NamespaceService()
