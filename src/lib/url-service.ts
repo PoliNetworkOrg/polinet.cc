@@ -722,6 +722,15 @@ export class UrlService {
     )
   }
 
+  /** The URL's namespace (null at the root), or undefined if it's missing. */
+  async getUrlNamespace(urlId: number): Promise<string | null | undefined> {
+    const result = await this.pool.query(
+      "SELECT namespace FROM urls WHERE id = $1",
+      [urlId]
+    )
+    return result.rows[0] ? (result.rows[0].namespace ?? null) : undefined
+  }
+
   /** Resolves `code` and records a click on it, if it exists. */
   async incrementClickCount(
     code: string,

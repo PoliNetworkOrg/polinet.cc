@@ -54,13 +54,17 @@ function runInitSql(db: IMemoryDb, sql: string): string[] {
   const parts = sql.split(/DO \$\$([\s\S]*?)\$\$;/)
   parts.forEach((part, i) => {
     if (i % 2 === 0) {
-      if (part.trim()) db.public.none(part)
+      // pg-mem can't parse a chunk made of comments only
+      if (part.replace(/^\s*--.*$/gm, "").trim()) db.public.none(part)
       return
     }
     const guards = part.matchAll(
       /IF (NOT )?EXISTS \(([\s\S]*?)\)\s+THEN([\s\S]*?)END IF;/g
     )
     for (const [, not, condition, statement] of guards) {
+      // assertions on the system catalogs, which pg-mem leaves empty: they
+      // are checked against a real Postgres instead
+      if (statement.trim().startsWith("RAISE")) continue
       if ((db.public.many(condition).length === 0) === Boolean(not)) {
         db.public.none(statement)
         ran.push(statement.trim())
@@ -210,5 +214,18 @@ describe("init.sql", () => {
       },
     ])
     expect(() => db.public.many("SELECT is_session FROM api_tokens")).toThrow()
+
+    // a service token has a namespace and no role
+    const service = (role: string, namespace: string) =>
+      db.public.none(`
+        INSERT INTO api_tokens
+          (name, token_hash, token_prefix, role, kind, namespace, owner_sub, owner_name, owner_email)
+        VALUES ('svc', '${"c".repeat(64)}', 'pns_cccccc', ${role}, 'service', ${namespace}, 'u1', 'Ada', 'ada@example.com')
+      `)
+    db.public.none("INSERT INTO namespaces (name) VALUES ('g')")
+    expect(() => service("'admin'", "'g'")).toThrow()
+    expect(() => service("NULL", "NULL")).toThrow()
+    // the valid row (NULL role, a namespace) is checked on a real Postgres:
+    // pg-mem fails a CHECK that evaluates to NULL, Postgres passes it
   })
 })

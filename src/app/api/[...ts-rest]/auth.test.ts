@@ -51,7 +51,7 @@ const SCHEMA_SQL = `
     name VARCHAR(100) NOT NULL,
     token_hash CHAR(64) UNIQUE NOT NULL,
     token_prefix VARCHAR(16) NOT NULL,
-    role VARCHAR(10) NOT NULL,
+    role VARCHAR(10),
     kind VARCHAR(10) NOT NULL DEFAULT 'personal',
     namespace VARCHAR(8) REFERENCES namespaces(name),
     owner_sub VARCHAR(255) NOT NULL,
