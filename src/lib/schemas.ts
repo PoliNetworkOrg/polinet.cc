@@ -6,6 +6,15 @@ export const URLRecord = z.object({
   tags: z.array(z.string()).optional().default([]),
   original_url: z.url(),
   short_code: z.string().max(25),
+  /** null for root links, served at `/<short_code>` */
+  namespace: z
+    .string()
+    .nullable()
+    .optional()
+    .default(null)
+    .describe(
+      "The namespace the link lives in, served at `/<namespace>/<short_code>`; null at the root."
+    ),
   created_at: z.coerce.date(),
   updated_at: z.coerce.date(),
   click_count: z.number().int().nonnegative(),
@@ -16,6 +25,13 @@ export const URLRecords = z.array(URLRecord)
 
 export type UrlRecord = z.infer<typeof URLRecord>
 export type UrlRecords = z.infer<typeof URLRecords>
+
+export const NamespaceRecord = z.object({
+  name: z.string(),
+  description: z.string(),
+  created_at: z.coerce.date(),
+})
+export type NamespaceRecord = z.infer<typeof NamespaceRecord>
 
 export const AliasRecord = z.object({
   id: z.coerce.number(),

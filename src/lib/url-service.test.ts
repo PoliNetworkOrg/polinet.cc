@@ -3,11 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { newTestDb } from "../test/pg-mem"
 
 const SCHEMA_SQL = `
+  CREATE TABLE namespaces (
+    name VARCHAR(8) PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  );
+
   CREATE TABLE urls (
     id SERIAL PRIMARY KEY,
     is_custom BOOLEAN NOT NULL DEFAULT FALSE,
     original_url TEXT NOT NULL,
-    short_code VARCHAR(25) UNIQUE NOT NULL,
+    short_code VARCHAR(25) NOT NULL,
+    namespace VARCHAR(8) REFERENCES namespaces(name),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     click_count INTEGER DEFAULT 0,
@@ -19,11 +26,18 @@ const SCHEMA_SQL = `
   CREATE TABLE url_aliases (
     id SERIAL PRIMARY KEY,
     url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
-    alias_code VARCHAR(25) UNIQUE NOT NULL,
+    alias_code VARCHAR(25) NOT NULL,
+    namespace VARCHAR(8) REFERENCES namespaces(name),
     click_count INTEGER NOT NULL DEFAULT 0,
     last_clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   );
+
+  -- init.sql uses partial unique indexes (one for the root, one per
+  -- namespace). pg-mem answers lookups from a partial index without checking
+  -- its WHERE, hiding namespaced rows, so the tests settle for these.
+  CREATE UNIQUE INDEX idx_urls_namespace_short_code ON urls(namespace, short_code);
+  CREATE UNIQUE INDEX idx_aliases_namespace_alias_code ON url_aliases(namespace, alias_code);
 
   CREATE TABLE url_tags (
     url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
@@ -590,5 +604,259 @@ describe("UrlService", () => {
     const found = await service.getUrlByShortCode("abc")
     expect(found?.aliases).toEqual(["wiki"])
     expect(found?.tags).toEqual(["work"])
+  })
+})
+
+describe("namespaces", () => {
+  beforeEach(async () => {
+    pool = await freshPool()
+    await pool.query("INSERT INTO namespaces (name) VALUES ('g'), ('x')")
+  })
+
+  it("serves a namespaced code case-insensitively, stored upper-case", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+
+    const record = await service.createShortUrl(
+      "https://t.me/+abc",
+      "abc01",
+      [],
+      [],
+      "g"
+    )
+    expect(record.short_code).toBe("ABC01")
+    expect(record.namespace).toBe("g")
+
+    for (const code of ["ABC01", "abc01", "aBc01"]) {
+      expect(await service.resolveClickTarget(code, "g")).toMatchObject({
+        urlId: record.id,
+        originalUrl: "https://t.me/+abc",
+      })
+      expect((await service.getUrlByShortCode(code, "g"))?.id).toBe(record.id)
+    }
+    // not at the root, nor in another namespace
+    expect(await service.resolveClickTarget("ABC01")).toBeNull()
+    expect(await service.resolveClickTarget("ABC01", "x")).toBeNull()
+  })
+
+  it("keeps root codes case-sensitive", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+    await service.createShortUrl("https://example.com", "Abc")
+
+    expect(await service.resolveClickTarget("Abc")).not.toBeNull()
+    expect(await service.resolveClickTarget("abc")).toBeNull()
+  })
+
+  it("lets the same code live at the root and in namespaces", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+    const root = await service.createShortUrl("https://root.org", "ABC")
+    const g = await service.createShortUrl("https://g.org", "ABC", [], [], "g")
+    const x = await service.createShortUrl("https://x.org", "abc", [], [], "x")
+
+    expect((await service.resolveClickTarget("ABC"))?.urlId).toBe(root.id)
+    expect((await service.resolveClickTarget("abc", "g"))?.urlId).toBe(g.id)
+    expect((await service.resolveClickTarget("ABC", "x"))?.urlId).toBe(x.id)
+
+    const { CodeConflictError } = await import("./url-service")
+    await expect(
+      service.createShortUrl("https://dup.org", "abc", [], [], "g")
+    ).rejects.toBeInstanceOf(CodeConflictError)
+    await expect(
+      service.createShortUrl("https://dup.org", "ABC")
+    ).rejects.toBeInstanceOf(CodeConflictError)
+  })
+
+  it("lists one namespace at a time, the root by default", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+    await service.createShortUrl("https://root.org", "root")
+    await service.createShortUrl("https://g.org/1", "G1", [], [], "g")
+    await service.createShortUrl("https://g.org/2", "G2", [], [], "g")
+
+    const root = await service.getAllUrls({})
+    expect(root.urls.map((u) => u.short_code)).toEqual(["root"])
+    expect(root.pagination.total).toBe(1)
+
+    const g = await service.getAllUrls({
+      namespace: "g",
+      sortBy: "short_code",
+      sortOrder: "asc",
+    })
+    expect(g.urls.map((u) => u.short_code)).toEqual(["G1", "G2"])
+    expect(g.pagination.total).toBe(2)
+
+    expect((await service.getAllUrls({ search: "G1" })).urls).toEqual([])
+  })
+
+  it("updates, renames and deletes only within the namespace", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+    await service.createShortUrl("https://root.org", "ABC")
+    await service.createShortUrl("https://g.org", "ABC", [], [], "g")
+
+    expect(await service.updateUrl("abc", "https://new.org", [])).toBeNull()
+    const updated = await service.updateUrl("abc", "https://new.org", ["t"], {
+      namespace: "g",
+    })
+    expect(updated).toMatchObject({ original_url: "https://new.org" })
+    expect((await service.getUrlByShortCode("ABC"))?.original_url).toBe(
+      "https://root.org"
+    )
+
+    const renamed = await service.renameShortCode("abc", "def", "g")
+    expect(renamed?.short_code).toBe("DEF")
+
+    expect(await service.deleteUrl("def")).toBe(false)
+    expect(await service.deleteUrl("def", "g")).toBe(true)
+    expect(await service.getUrlByShortCode("ABC")).not.toBeNull()
+  })
+
+  it("rejects a URL in a namespace that does not exist", async () => {
+    const { NamespaceNotFoundError, UrlService } = await import("./url-service")
+    const service = new UrlService()
+
+    await expect(
+      service.createShortUrl("https://g.org", "ABC", [], [], "nope")
+    ).rejects.toBeInstanceOf(NamespaceNotFoundError)
+  })
+
+  it("keeps aliases in their URL's namespace", async () => {
+    const { CodeConflictError, UrlService } = await import("./url-service")
+    const service = new UrlService()
+    const root = await service.createShortUrl(
+      "https://root.org",
+      "root",
+      [],
+      ["WIKI"]
+    )
+    const g = await service.createShortUrl(
+      "https://g.org",
+      "main",
+      [],
+      ["wiki"],
+      "g"
+    )
+    expect(g.aliases).toEqual(["WIKI"])
+
+    expect((await service.resolveClickTarget("WIKI"))?.urlId).toBe(root.id)
+    expect((await service.resolveClickTarget("wiki", "g"))?.urlId).toBe(g.id)
+
+    expect(await service.addAlias(g.id, "docs")).toBe(true)
+    expect((await service.getUrlByShortCode("MAIN", "g"))?.aliases).toEqual([
+      "WIKI",
+      "DOCS",
+    ])
+    // the alias is taken in g, whatever its case
+    await expect(
+      service.createShortUrl("https://other.org", "Docs", [], [], "g")
+    ).rejects.toBeInstanceOf(CodeConflictError)
+    // but free at the root
+    await service.createShortUrl("https://other.org", "DOCS")
+
+    expect(await service.removeAlias(g.id, "docs")).toBe(true)
+    expect(await service.resolveClickTarget("DOCS", "g")).toBeNull()
+  })
+
+  it("promotes an alias inside its namespace", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+    const g = await service.createShortUrl(
+      "https://g.org",
+      "main",
+      [],
+      ["wiki"],
+      "g"
+    )
+
+    const promoted = await service.promoteAlias(g.id, "wiki")
+    expect(promoted).toMatchObject({
+      short_code: "WIKI",
+      namespace: "g",
+      aliases: ["MAIN"],
+    })
+    expect((await service.resolveClickTarget("main", "g"))?.aliasId).not.toBe(
+      null
+    )
+    expect(await service.resolveClickTarget("MAIN")).toBeNull()
+  })
+
+  it("counts clicks on namespaced codes and their aliases", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+    await service.createShortUrl("https://g.org", "main", [], ["wiki"], "g")
+
+    await service.incrementClickCount("main", "g")
+    await service.incrementClickCount("WIKI", "g")
+    await service.incrementClickCount("main")
+
+    const stats = await service.getAliasStats("MAIN", "g")
+    expect(stats).toMatchObject({ urlClickCount: 1 })
+    expect(stats?.aliases[0]).toMatchObject({ click_count: 1 })
+    expect((await service.getUrlByShortCode("main", "g"))?.click_count).toBe(2)
+  })
+
+  it("rejects reserved names and namespace names as root codes", async () => {
+    const { CodeConflictError, UrlService } = await import("./url-service")
+    const service = new UrlService()
+    const record = await service.createShortUrl("https://example.com", "abc")
+
+    for (const code of ["admin", "API", "auth", "session", "privacy", "G"]) {
+      await expect(
+        service.createShortUrl("https://example.com", code)
+      ).rejects.toThrow(CodeConflictError)
+    }
+    await expect(service.addAlias(record.id, "admin")).rejects.toThrow(
+      /reserved/
+    )
+    await expect(service.renameShortCode("abc", "x")).rejects.toThrow(
+      /namespace/
+    )
+    // inside a namespace, those names are plain codes
+    await service.createShortUrl("https://example.com", "admin", [], [], "g")
+  })
+})
+
+describe("NamespaceService", () => {
+  beforeEach(async () => {
+    pool = await freshPool()
+  })
+
+  it("creates, lists and gets namespaces", async () => {
+    const { NamespaceService } = await import("./namespace-service")
+    const service = new NamespaceService()
+
+    const created = await service.createNamespace("g", "Group join links")
+    expect(created).toMatchObject({
+      name: "g",
+      description: "Group join links",
+    })
+    await service.createNamespace("a1")
+
+    expect((await service.listNamespaces()).map((n) => n.name)).toEqual([
+      "a1",
+      "g",
+    ])
+    expect(await service.getNamespace("g")).toMatchObject({ name: "g" })
+    expect(await service.getNamespace("nope")).toBeNull()
+  })
+
+  it("rejects invalid, reserved, duplicate and clashing names", async () => {
+    const { NamespaceService } = await import("./namespace-service")
+    const { CodeConflictError, UrlService } = await import("./url-service")
+    const service = new NamespaceService()
+    const urls = new UrlService()
+    await service.createNamespace("g")
+    await urls.createShortUrl("https://example.com", "Docs", [], ["wiki"])
+
+    for (const name of ["G", "toolong12", "a-b", "", "admin", "api", "g"]) {
+      await expect(service.createNamespace(name)).rejects.toBeInstanceOf(
+        CodeConflictError
+      )
+    }
+    // a root code or alias with that name, in any case
+    await expect(service.createNamespace("docs")).rejects.toThrow(/root/)
+    await expect(service.createNamespace("wiki")).rejects.toThrow(/root/)
   })
 })

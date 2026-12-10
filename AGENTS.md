@@ -9,13 +9,14 @@ database.
 
 | Path | What lives there |
 | --- | --- |
-| `src/app/[shortCode]/` | The public redirect |
+| `src/app/[slug]/`, `src/app/[slug]/[code]/` | The public redirects: root codes at `/<code>`, namespaced ones at `/<namespace>/<code>` (one slug name per level is a Next.js rule) |
 | `src/app/api/[...ts-rest]/route.ts` | REST handlers implementing the contract, with per-endpoint authorization |
 | `src/app/admin/`, `src/components/` | Dashboard (server page plus client components); `src/components/ui/` is shadcn output |
 | `src/app/auth/`, `src/app/session/` | OIDC login, callback, logout |
 | `src/lib/contract.ts` | ts-rest contract: the single source of truth for the API |
 | `src/lib/schemas.ts`, `src/lib/validations.ts` | zod schemas for records and inputs, shared by API, server actions and forms |
-| `src/lib/url-service.ts`, `src/lib/api-tokens.ts` | All database access, one service class per concern |
+| `src/lib/url-service.ts`, `src/lib/namespace-service.ts`, `src/lib/api-tokens.ts` | All database access, one service class per concern |
+| `src/lib/codes.ts`, `src/lib/code-locks.ts` | Reserved names, code normalisation and the advisory locks every code claim takes |
 | `src/lib/auth.ts` | OIDC config, session, role mapping (`admin` writes, `viewer` reads) |
 | `src/lib/actions.ts`, `src/lib/token-actions.ts` | Server actions used by the dashboard |
 | `src/sql/init.sql` | Database schema, applied on every start |
@@ -33,8 +34,8 @@ pnpm build        # next build, also the type check
 
 `pnpm dev` needs a PostgreSQL database (`DB_HOST`, `DB_USER`, `DB_PASS`, optionally `DB_PORT`, `DB_NAME`, or a single
 `DB_URL`) and `SESSION_SECRET`; see `.env.example`. Leave the `OIDC_*` variables empty to run without login: everyone is
-an admin and the API needs no token. Tests and builds set `SKIP_ENV_VALIDATION`, which also skips the schema
-initialisation in `src/lib/db.ts`.
+an admin and the API needs no token. The server applies `src/sql/init.sql` in `register()` (`src/instrumentation.ts`)
+before it serves anything, and exits if that fails. Tests and builds set `SKIP_ENV_VALIDATION`, which also skips it.
 
 ## Rules
 
