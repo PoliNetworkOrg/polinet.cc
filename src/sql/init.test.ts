@@ -46,7 +46,7 @@ const PRE_NAMESPACE_SQL = `
 /**
  * Runs init.sql on pg-mem, which has no PL/pgSQL: DO blocks are run here
  * instead, supporting the only shape init.sql uses,
- * `IF NOT EXISTS (<query>) THEN <statement>; END IF;`. Returns the guarded
+ * `IF [NOT] EXISTS (<query>) THEN <statements> END IF;`. Returns the guarded
  * statements that ran.
  */
 function runInitSql(db: IMemoryDb, sql: string): string[] {
@@ -54,14 +54,18 @@ function runInitSql(db: IMemoryDb, sql: string): string[] {
   const parts = sql.split(/DO \$\$([\s\S]*?)\$\$;/)
   parts.forEach((part, i) => {
     if (i % 2 === 0) {
-      if (part.trim()) db.public.none(part)
+      // pg-mem can't parse a chunk made of comments only
+      if (part.replace(/^\s*--.*$/gm, "").trim()) db.public.none(part)
       return
     }
     const guards = part.matchAll(
-      /IF NOT EXISTS \(([\s\S]*?)\)\s+THEN([\s\S]*?)END IF;/g
+      /IF (NOT )?EXISTS \(([\s\S]*?)\)\s+THEN([\s\S]*?)END IF;/g
     )
-    for (const [, condition, statement] of guards) {
-      if (db.public.many(condition).length === 0) {
+    for (const [, not, condition, statement] of guards) {
+      // assertions on the system catalogs, which pg-mem leaves empty: they
+      // are checked against a real Postgres instead
+      if (statement.trim().startsWith("RAISE")) continue
+      if ((db.public.many(condition).length === 0) === Boolean(not)) {
         db.public.none(statement)
         ran.push(statement.trim())
       }

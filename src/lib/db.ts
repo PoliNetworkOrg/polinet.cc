@@ -24,30 +24,14 @@ export function getPool(): Pool {
   return pool
 }
 
-async function initDatabase() {
-  const pool = getPool()
+/**
+ * Applies src/sql/init.sql. Called once from `register()` in
+ * src/instrumentation.ts, which Next.js awaits before serving requests: no
+ * query runs against a schema that is still being upgraded, and a failed
+ * upgrade stops the server instead of leaving it to answer 500s.
+ */
+export async function initDatabase(): Promise<void> {
   const initSqlPath = path.join(process.cwd(), "src/sql/init.sql")
-
-  try {
-    const initQuery = await fs.readFile(initSqlPath, "utf-8")
-    await pool.query(initQuery)
-  } catch (error) {
-    console.error("Error initializing database:", error)
-  }
-}
-
-let init = false
-// Skip initialization if env where not validated
-// this doesn't prevent DB calls to be made, but if the env is not validated
-// it probably means that DB calls will not be made anyway (e.g. during builds)
-// and if they are made, they'll probably fail, as will this initialization
-if (!init && !process.env.SKIP_ENV_VALIDATION) {
-  init = true
-  initDatabase()
-    .then(() => {
-      console.log("Database initialized successfully")
-    })
-    .catch((error) => {
-      console.error("Error during database initialization:", error)
-    })
+  const initQuery = await fs.readFile(initSqlPath, "utf-8")
+  await getPool().query(initQuery)
 }

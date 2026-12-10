@@ -34,8 +34,8 @@ pnpm build        # next build, also the type check
 
 `pnpm dev` needs a PostgreSQL database (`DB_HOST`, `DB_USER`, `DB_PASS`, optionally `DB_PORT`, `DB_NAME`, or a single
 `DB_URL`) and `SESSION_SECRET`; see `.env.example`. Leave the `OIDC_*` variables empty to run without login: everyone is
-an admin and the API needs no token. Tests and builds set `SKIP_ENV_VALIDATION`, which also skips the schema
-initialisation in `src/lib/db.ts`.
+an admin and the API needs no token. The server applies `src/sql/init.sql` in `register()` (`src/instrumentation.ts`)
+before it serves anything, and exits if that fails. Tests and builds set `SKIP_ENV_VALIDATION`, which also skips it.
 
 ## Rules
 
