@@ -210,12 +210,12 @@ export class ApiTokenService {
     namespace: string
   ): Promise<{ token: string; record: ServiceTokenRecord }> {
     const token = generateRawToken(SERVICE_TOKEN_PREFIX)
-    // the role is unused: a service token is authorized by its namespace
+    // no role: a service token is authorized by its namespace alone
     const result = await this.pool.query(
       `
         INSERT INTO api_tokens
           (name, token_hash, token_prefix, role, owner_sub, owner_name, owner_email, kind, namespace)
-        VALUES ($1, $2, $3, 'admin', $4, $5, $6, 'service', $7)
+        VALUES ($1, $2, $3, NULL, $4, $5, $6, 'service', $7)
         RETURNING ${SERVICE_COLUMNS}
       `,
       [

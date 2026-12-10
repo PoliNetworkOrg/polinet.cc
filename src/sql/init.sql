@@ -123,7 +123,9 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   name VARCHAR(100) NOT NULL,
   token_hash CHAR(64) UNIQUE NOT NULL,
   token_prefix VARCHAR(16) NOT NULL,
-  role VARCHAR(10) NOT NULL CHECK (role IN ('admin', 'viewer')),
+  -- NULL for service tokens: whatever reads role without checking kind
+  -- (such as an older release after a rollback) finds no permission at all
+  role VARCHAR(10) CHECK (role IN ('admin', 'viewer')),
   kind VARCHAR(10) NOT NULL DEFAULT 'personal' CHECK (kind IN ('personal', 'session', 'service')),
   namespace VARCHAR(8) REFERENCES namespaces(name),
   owner_sub VARCHAR(255) NOT NULL,
@@ -131,7 +133,8 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   owner_email VARCHAR(255) NOT NULL,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   last_used_at TIMESTAMP WITH TIME ZONE,
-  CONSTRAINT api_tokens_service_namespace CHECK ((kind = 'service') = (namespace IS NOT NULL))
+  CONSTRAINT api_tokens_service_namespace CHECK ((kind = 'service') = (namespace IS NOT NULL)),
+  CONSTRAINT api_tokens_service_role CHECK ((kind = 'service') = (role IS NULL))
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_tokens_owner_sub ON api_tokens(owner_sub);
@@ -142,12 +145,14 @@ CREATE INDEX IF NOT EXISTS idx_api_tokens_owner_sub ON api_tokens(owner_sub);
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'api_tokens' AND column_name = 'kind') THEN
-    ALTER TABLE api_tokens ADD COLUMN kind VARCHAR(10) NOT NULL DEFAULT 'personal' CHECK (kind IN ('personal', 'session', 'service'));
-    ALTER TABLE api_tokens ADD COLUMN namespace VARCHAR(8) REFERENCES namespaces(name);
+    ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS kind VARCHAR(10) NOT NULL DEFAULT 'personal' CHECK (kind IN ('personal', 'session', 'service'));
+    ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS namespace VARCHAR(8) REFERENCES namespaces(name);
+    ALTER TABLE api_tokens ALTER COLUMN role DROP NOT NULL;
     ALTER TABLE api_tokens ADD CONSTRAINT api_tokens_service_namespace CHECK ((kind = 'service') = (namespace IS NOT NULL));
+    ALTER TABLE api_tokens ADD CONSTRAINT api_tokens_service_role CHECK ((kind = 'service') = (role IS NULL));
   END IF;
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'api_tokens' AND column_name = 'is_session') THEN
     UPDATE api_tokens SET kind = 'session' WHERE is_session = TRUE;
-    ALTER TABLE api_tokens DROP COLUMN is_session;
+    ALTER TABLE api_tokens DROP COLUMN IF EXISTS is_session;
   END IF;
 END $$;

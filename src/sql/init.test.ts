@@ -215,5 +215,17 @@ describe("init.sql", () => {
     ])
     expect(() => db.public.many("SELECT is_session FROM api_tokens")).toThrow()
 
+    // a service token has a namespace and no role
+    const service = (role: string, namespace: string) =>
+      db.public.none(`
+        INSERT INTO api_tokens
+          (name, token_hash, token_prefix, role, kind, namespace, owner_sub, owner_name, owner_email)
+        VALUES ('svc', '${"c".repeat(64)}', 'pns_cccccc', ${role}, 'service', ${namespace}, 'u1', 'Ada', 'ada@example.com')
+      `)
+    db.public.none("INSERT INTO namespaces (name) VALUES ('g')")
+    expect(() => service("'admin'", "'g'")).toThrow()
+    expect(() => service("NULL", "NULL")).toThrow()
+    // the valid row (NULL role, a namespace) is checked on a real Postgres:
+    // pg-mem fails a CHECK that evaluates to NULL, Postgres passes it
   })
 })
