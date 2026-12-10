@@ -30,6 +30,11 @@ export const NamespaceRecord = z.object({
   name: z.string(),
   description: z.string(),
   created_at: z.coerce.date(),
+  managed: z
+    .boolean()
+    .describe(
+      "A service token exists for this namespace: its links are written by a machine and read-only for people."
+    ),
 })
 export type NamespaceRecord = z.infer<typeof NamespaceRecord>
 
@@ -99,3 +104,20 @@ export const CreatedApiToken = ApiTokenSummary.extend({
   token: z.string(),
 })
 export type CreatedApiToken = z.infer<typeof CreatedApiToken>
+
+/** A service token as admins see it: never the secret, nor the creator's id. */
+export const ServiceTokenSummary = z.object({
+  id: z.coerce.number(),
+  name: z.string(),
+  namespace: z.string(),
+  tokenPrefix: z.string(),
+  createdAt: z.coerce.date(),
+  lastUsedAt: z.coerce.date().nullable(),
+  createdBy: z.object({ name: z.string(), email: z.string() }),
+})
+export type ServiceTokenSummary = z.infer<typeof ServiceTokenSummary>
+
+export const CreatedServiceToken = ServiceTokenSummary.extend({
+  token: z.string(),
+})
+export type CreatedServiceToken = z.infer<typeof CreatedServiceToken>

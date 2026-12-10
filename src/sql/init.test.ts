@@ -46,7 +46,7 @@ const PRE_NAMESPACE_SQL = `
 /**
  * Runs init.sql on pg-mem, which has no PL/pgSQL: DO blocks are run here
  * instead, supporting the only shape init.sql uses,
- * `IF NOT EXISTS (<query>) THEN <statement>; END IF;`. Returns the guarded
+ * `IF [NOT] EXISTS (<query>) THEN <statements> END IF;`. Returns the guarded
  * statements that ran.
  */
 function runInitSql(db: IMemoryDb, sql: string): string[] {
@@ -58,10 +58,10 @@ function runInitSql(db: IMemoryDb, sql: string): string[] {
       return
     }
     const guards = part.matchAll(
-      /IF NOT EXISTS \(([\s\S]*?)\)\s+THEN([\s\S]*?)END IF;/g
+      /IF (NOT )?EXISTS \(([\s\S]*?)\)\s+THEN([\s\S]*?)END IF;/g
     )
-    for (const [, condition, statement] of guards) {
-      if (db.public.many(condition).length === 0) {
+    for (const [, not, condition, statement] of guards) {
+      if ((db.public.many(condition).length === 0) === Boolean(not)) {
         db.public.none(statement)
         ran.push(statement.trim())
       }
@@ -167,5 +167,48 @@ describe("init.sql", () => {
         "INSERT INTO urls (original_url, short_code) VALUES ('https://x.org', 'abc')"
       )
     ).toThrow()
+  })
+
+  it("replaces is_session with a token kind, keeping every token", () => {
+    const db = newDb({ noAstCoverageCheck: true })
+    db.public.none(`
+      CREATE TABLE api_tokens (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        token_hash CHAR(64) UNIQUE NOT NULL,
+        token_prefix VARCHAR(16) NOT NULL,
+        role VARCHAR(10) NOT NULL CHECK (role IN ('admin', 'viewer')),
+        is_session BOOLEAN NOT NULL DEFAULT FALSE,
+        owner_sub VARCHAR(255) NOT NULL,
+        owner_name VARCHAR(255) NOT NULL,
+        owner_email VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        last_used_at TIMESTAMP WITH TIME ZONE
+      );
+      INSERT INTO api_tokens
+        (name, token_hash, token_prefix, role, is_session, owner_sub, owner_name, owner_email)
+      VALUES
+        ('CI', '${"a".repeat(64)}', 'pn_aaaaaa', 'admin', FALSE, 'u1', 'Ada', 'ada@example.com'),
+        ('Dashboard session', '${"b".repeat(64)}', 'pn_bbbbbb', 'viewer', TRUE, 'u1', 'Ada', 'ada@example.com');
+    `)
+
+    // the click columns (urls is created here), then kind and is_session
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(5)
+    expect(runInitSql(db, INIT_SQL)).toEqual([])
+
+    expect(
+      db.public.many(
+        "SELECT name, role, kind, namespace FROM api_tokens ORDER BY id"
+      )
+    ).toEqual([
+      { name: "CI", role: "admin", kind: "personal", namespace: null },
+      {
+        name: "Dashboard session",
+        role: "viewer",
+        kind: "session",
+        namespace: null,
+      },
+    ])
+    expect(() => db.public.many("SELECT is_session FROM api_tokens")).toThrow()
   })
 })

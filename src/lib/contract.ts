@@ -19,15 +19,16 @@ const APIError = z.object({
   error: z.string(),
 })
 
-// Every endpoint requires a personal API token (created from the /admin
-// dashboard's account menu) sent as `Authorization: Bearer <token>`, unless
-// authentication is disabled altogether for this deployment.
+// Every endpoint requires an API token sent as `Authorization: Bearer
+// <token>`, unless authentication is disabled altogether for this deployment:
+// a personal one (created from the /admin dashboard's account menu), or a
+// service token, which only works on the endpoints of its namespace.
 const AuthHeaders = z.object({
   authorization: z
     .string()
     .optional()
     .describe(
-      "`Bearer <token>` — a personal API token created from the /admin dashboard's account menu."
+      "`Bearer <token>`: a personal API token created from the /admin dashboard's account menu, or a service token (`pns_…`), which only works on the endpoints of its namespace."
     ),
 })
 
