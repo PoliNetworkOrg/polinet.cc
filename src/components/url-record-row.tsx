@@ -11,7 +11,12 @@ import {
 } from "lucide-react"
 import { useDomain } from "@/components/domain-provider"
 import type { UrlRecord } from "@/lib/schemas"
-import { copyToClipboard, getTagColor, makeShortUrl } from "@/lib/utils"
+import {
+  copyToClipboard,
+  getTagColor,
+  makeShortUrl,
+  shortPath,
+} from "@/lib/utils"
 import { Badge } from "./ui/badge"
 import { Button } from "./ui/button"
 import { TableCell, TableRow } from "./ui/table"
@@ -83,7 +88,9 @@ export function MobileRow({
           className="text-blue-400 flex-1 hover:underline font-mono"
         >
           <span className="max-sm:hidden">{shortUrl}</span>
-          <span className="sm:hidden">/{url.short_code}</span>
+          <span className="sm:hidden">
+            {shortPath(url.namespace, url.short_code)}
+          </span>
         </a>
         {url.aliases.length > 0 && (
           <Badge

@@ -1099,9 +1099,14 @@ export class UrlService {
   }
 
   /** Returns all distinct tag names in use, sorted */
-  async getAllTags(): Promise<string[]> {
+  /** The tags in use in `namespace` (null: the root). */
+  async getAllTags(namespace: string | null = null): Promise<string[]> {
     const result = await this.pool.query(
-      "SELECT DISTINCT tag_name FROM url_tags ORDER BY tag_name"
+      `SELECT DISTINCT t.tag_name FROM url_tags t
+       JOIN urls u ON u.id = t.url_id
+       WHERE ${sameNamespace("u.namespace", "$1")}
+       ORDER BY t.tag_name`,
+      [namespace]
     )
     return result.rows.map((r: { tag_name: string }) => r.tag_name)
   }

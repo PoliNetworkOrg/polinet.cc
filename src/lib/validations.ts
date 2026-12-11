@@ -54,6 +54,12 @@ export const createUrlSchema = z.object({
 
 export type CreateUrlInput = z.infer<typeof createUrlSchema>
 
+// The dashboard's forms also carry the namespace (left out: the root). The API
+// addresses namespaced links by path instead.
+export const createUrlFormSchema = createUrlSchema.extend({
+  namespace: namespaceNameValidator.optional(),
+})
+
 // PUT /urls/:shortCode. Unlike tags, a missing `aliases` keeps the existing
 // ones, so clients written before aliases existed don't delete them.
 export const updateUrlSchema = createUrlSchema.extend({
@@ -62,7 +68,7 @@ export const updateUrlSchema = createUrlSchema.extend({
     .describe("Replaces the URL's aliases. Leave out to keep them unchanged."),
 })
 
-export const editUrlSchema = createUrlSchema.extend({
+export const editUrlSchema = createUrlFormSchema.extend({
   // Hidden field: the code the row is currently stored under, used to locate
   // it. `shortCode` is the (possibly renamed) value the user submitted.
   currentShortCode: shortCodeValidator,

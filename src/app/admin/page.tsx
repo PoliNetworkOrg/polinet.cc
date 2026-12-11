@@ -17,7 +17,7 @@ export default async function AdminPage() {
   if (!isAuthEnabled()) {
     return (
       <DomainProvider domain={env.DOMAIN}>
-        <Dashboard userRole="admin" />
+        <Dashboard userRole="admin" authEnabled={false} />
       </DomainProvider>
     )
   }
@@ -42,7 +42,12 @@ export default async function AdminPage() {
 
   return (
     <DomainProvider domain={env.DOMAIN}>
-      <Dashboard user={session.userInfo} userRole={role} apiToken={apiToken} />
+      <Dashboard
+        user={session.userInfo}
+        userRole={role}
+        authEnabled
+        apiToken={apiToken}
+      />
     </DomainProvider>
   )
 }
