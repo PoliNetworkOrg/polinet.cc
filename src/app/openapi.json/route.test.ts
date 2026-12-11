@@ -82,6 +82,7 @@ describe("GET /openapi.json", () => {
     expect(Object.keys(doc.paths)).toEqual(
       expect.arrayContaining([
         "/namespaces",
+        "/namespaces/{namespace}/tags",
         "/namespaces/{namespace}/urls",
         "/namespaces/{namespace}/urls/{shortCode}",
         "/namespaces/{namespace}/sync",
