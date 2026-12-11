@@ -1,9 +1,19 @@
 "use client"
 
 import { SiGithub as Github } from "@icons-pack/react-simple-icons"
-import { FileCodeCorner, Plus, Search, Star, Tag, X } from "lucide-react"
+import {
+  FileCodeCorner,
+  FolderTree,
+  Lock,
+  Plus,
+  Search,
+  Star,
+  Tag,
+  X,
+} from "lucide-react"
 import Image from "next/image"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { useState } from "react"
 import { toast } from "sonner"
 import { useDebounce } from "use-debounce"
@@ -33,7 +43,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { useAllTags, useUrls } from "@/hooks/urls"
+import { useAllTags, useNamespaces, useUrls } from "@/hooks/urls"
 import { deleteUrl } from "@/lib/actions"
 import type { Role } from "@/lib/auth"
 import type { UrlRecord, UrlsQueryParams } from "@/lib/schemas"
@@ -41,6 +51,7 @@ import { copyToClipboard, getTagColor, makeShortUrl } from "@/lib/utils"
 import { AliasStatsDialog } from "./alias-stats-dialog"
 import { CreateUrlDialog } from "./create-url-dialog"
 import { type EditDialogState, EditUrlDialog } from "./edit-url-dialog"
+import { NamespacesDialog } from "./namespaces-dialog"
 import { PaginationControls } from "./pagination"
 import { QrCodeDialog } from "./qr-code-dialog"
 import { Toggle } from "./ui/toggle"
@@ -48,14 +59,20 @@ import { MobileRow, UrlRecordRow } from "./url-record-row"
 
 const ALL_TAGS_VALUE = "__all__"
 const TAG_VALUE_PREFIX = "tag:"
+const ROOT_VALUE = "__root__"
+/** The query parameter holding the namespace on display. */
+const NAMESPACE_PARAM = "ns"
 
 export function Dashboard({
   user,
   userRole,
+  authEnabled,
   apiToken,
 }: {
   user?: { name: string; email: string }
   userRole: Role
+  /** without login no namespace is managed, as in the API */
+  authEnabled: boolean
   /**
    * Bearer token scoped to the current session, used to call the REST API
    * on the user's behalf. Absent when authentication is disabled altogether.
@@ -67,6 +84,20 @@ export function Dashboard({
   const canModify = userRole === "admin"
 
   const domain = useDomain()
+  const searchParams = useSearchParams()
+  const { namespaces, refetch: refetchNamespaces } = useNamespaces(apiToken)
+  const requested = searchParams.get(NAMESPACE_PARAM)
+  const current = namespaces?.find((ns) => ns.name === requested) ?? null
+  // a namespace in the URL is trusted until the list says it doesn't exist
+  const namespace =
+    namespaces === undefined ? requested : (current?.name ?? null)
+  // a service writes the links of a managed namespace: people only read them.
+  // Until the list says whether it is managed, nothing is offered for editing.
+  const managed = authEnabled && current?.managed === true
+  const readOnly =
+    managed || (authEnabled && namespaces === undefined && namespace !== null)
+  const canEdit = canModify && !readOnly
+
   const [searchInput, setSearchInput] = useState("")
   const [debouncedSearch] = useDebounce(searchInput, 300)
   const [qp, setQueryParams] = useState<UrlsQueryParams>({
@@ -81,10 +112,18 @@ export function Dashboard({
     search: debouncedSearch || undefined,
   }
 
-  const { urls, pagination, loading, refetch } = useUrls(queryParams, apiToken)
-  const { tags: allTags, refetch: refetchTags } = useAllTags(apiToken)
+  const { urls, pagination, loading, refetch } = useUrls(
+    queryParams,
+    namespace,
+    apiToken
+  )
+  const { tags: allTags, refetch: refetchTags } = useAllTags(
+    namespace,
+    apiToken
+  )
 
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
+  const [namespacesDialogOpen, setNamespacesDialogOpen] = useState(false)
   const [editDialog, setEditDialog] = useState<EditDialogState>({ open: false })
   const [qrDialog, setQrDialog] = useState<{
     open: boolean
@@ -94,6 +133,22 @@ export function Dashboard({
     open: boolean
     url?: UrlRecord
   }>({ open: false })
+
+  const handleNamespaceChange = (value: string) => {
+    // the history API keeps useSearchParams in sync without a server render,
+    // which would mint a new session token
+    const params = new URLSearchParams(window.location.search)
+    if (value === ROOT_VALUE) params.delete(NAMESPACE_PARAM)
+    else params.set(NAMESPACE_PARAM, value)
+    const query = params.toString()
+    window.history.replaceState(
+      null,
+      "",
+      query ? `?${query}` : window.location.pathname
+    )
+    // tags differ between namespaces; the search applies to the new one
+    setQueryParams((prev) => ({ ...prev, tag: undefined, page: 1 }))
+  }
 
   const handleCustomOnlyToggle = () => {
     setQueryParams((prev) => ({
@@ -132,11 +187,11 @@ export function Dashboard({
     setQueryParams((prev) => ({ ...prev, limit, page: 1 }))
   }
 
-  const handleDelete = async (shortCode: string) => {
+  const handleDelete = async (url: UrlRecord) => {
     if (!confirm("Are you sure you want to delete this URL?")) return
 
     try {
-      const { error } = await deleteUrl(shortCode)
+      const { error } = await deleteUrl(url.short_code, url.namespace)
       if (error) {
         toast.error(error)
         return
@@ -188,6 +243,28 @@ export function Dashboard({
             </Button>
           </Link>
           {canModify && (
+            <>
+              <Button
+                variant="outline"
+                size="icon-lg"
+                className="md:hidden"
+                aria-label="Namespaces"
+                onClick={() => setNamespacesDialogOpen(true)}
+              >
+                <FolderTree />
+              </Button>
+              <Button
+                size="lg"
+                variant="outline"
+                className="max-md:hidden"
+                onClick={() => setNamespacesDialogOpen(true)}
+              >
+                <FolderTree />
+                <span>Namespaces</span>
+              </Button>
+            </>
+          )}
+          {canModify && (
             <Button size="lg" onClick={() => setCreateDialogOpen(true)}>
               <Plus />
               <span>Create Short URL</span>
@@ -199,12 +276,30 @@ export function Dashboard({
 
       <Card>
         <CardHeader>
-          <CardTitle>Your URLs</CardTitle>
+          <CardTitle>
+            {namespace ? (
+              <span className="font-mono">/{namespace}</span>
+            ) : (
+              "Your URLs"
+            )}
+          </CardTitle>
           <CardDescription>
-            All your shortened URLs and their statistics
+            {namespace
+              ? current?.description || `The links served at /${namespace}/…`
+              : "All your shortened URLs and their statistics"}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {managed && (
+            <div className="flex items-start gap-2 rounded-md border border-border bg-muted/50 p-3 text-sm text-muted-foreground">
+              <Lock className="h-4 w-4 shrink-0 mt-0.5" />
+              <p>
+                A service manages the links of /{namespace} through the API, so
+                they are read-only here: changes would be overwritten by its
+                next sync. You can still copy them and get their QR codes.
+              </p>
+            </div>
+          )}
           {/* Filters */}
           <div className="flex gap-4 items-center max-md:flex-col">
             <div className="relative flex-1 max-md:w-full max-md:order-2">
@@ -217,6 +312,33 @@ export function Dashboard({
               />
             </div>
             <div className="flex gap-4 items-center justify-between max-md:w-full max-md:order-3 flex-wrap">
+              {namespaces && namespaces.length > 0 && (
+                <Select
+                  value={namespace ?? ROOT_VALUE}
+                  onValueChange={handleNamespaceChange}
+                >
+                  <SelectTrigger
+                    className="w-[150px] flex-100"
+                    aria-label="Namespace"
+                  >
+                    <FolderTree className="h-4 w-4 text-muted-foreground" />
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ROOT_VALUE}>Root links</SelectItem>
+                    {namespaces.map((ns) => (
+                      <SelectItem key={ns.name} value={ns.name}>
+                        <span className="flex items-center gap-2 font-mono">
+                          /{ns.name}
+                          {authEnabled && ns.managed && (
+                            <Lock className="h-3 w-3 text-muted-foreground" />
+                          )}
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
               <Select value={currentSort} onValueChange={handleSortChange}>
                 <SelectTrigger className="w-[170px] flex-100">
                   <SelectValue placeholder="Sort by" />
@@ -310,7 +432,7 @@ export function Dashboard({
             <div className="text-center py-6 text-muted-foreground">
               {searchInput
                 ? "No URLs found matching your search."
-                : canModify
+                : canEdit
                   ? "No URLs found. Create your first short URL to get started."
                   : "No URLs found."}
             </div>
@@ -324,13 +446,9 @@ export function Dashboard({
                     onCopy={(url) => copyToClipboard(makeShortUrl(domain, url))}
                     onQrCode={(url) => setQrDialog({ open: true, url })}
                     onAliasStats={(url) => setAliasDialog({ open: true, url })}
-                    onDelete={
-                      canModify
-                        ? (url) => handleDelete(url.short_code)
-                        : undefined
-                    }
+                    onDelete={canEdit ? handleDelete : undefined}
                     onEdit={
-                      canModify
+                      canEdit
                         ? (url) => setEditDialog({ open: true, url })
                         : undefined
                     }
@@ -362,13 +480,9 @@ export function Dashboard({
                       onAliasStats={(url) =>
                         setAliasDialog({ open: true, url })
                       }
-                      onDelete={
-                        canModify
-                          ? (url) => handleDelete(url.short_code)
-                          : undefined
-                      }
+                      onDelete={canEdit ? handleDelete : undefined}
                       onEdit={
-                        canModify
+                        canEdit
                           ? (url) => setEditDialog({ open: true, url })
                           : undefined
                       }
@@ -408,11 +522,24 @@ export function Dashboard({
           <CreateUrlDialog
             open={createDialogOpen}
             onOpenChange={setCreateDialogOpen}
+            // root, and the namespaces people may write into
+            namespaces={(namespaces ?? []).filter(
+              (ns) => !(authEnabled && ns.managed)
+            )}
+            defaultNamespace={canEdit ? namespace : null}
             onSuccess={() => {
               refetch()
               refetchTags()
               setCreateDialogOpen(false)
             }}
+          />
+
+          <NamespacesDialog
+            open={namespacesDialogOpen}
+            onOpenChange={setNamespacesDialogOpen}
+            namespaces={namespaces ?? []}
+            authEnabled={authEnabled}
+            onChanged={() => refetchNamespaces()}
           />
 
           <EditUrlDialog
@@ -436,7 +563,7 @@ export function Dashboard({
       <AliasStatsDialog
         open={aliasDialog.open}
         url={aliasDialog.url}
-        canModify={canModify}
+        canModify={canEdit}
         onClose={() => setAliasDialog({ open: false })}
         onChanged={refetch}
       />

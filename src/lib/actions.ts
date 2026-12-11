@@ -4,22 +4,50 @@ import type { SubmissionResult } from "@conform-to/react"
 import { parseWithZod } from "@conform-to/zod/v4"
 import { canRead, canWrite, getRole, isAuthEnabled } from "./auth"
 import { namespaceService } from "./namespace-service"
-import type { AliasStatsResult, UrlRecord } from "./schemas"
-import { CodeConflictError, urlService } from "./url-service"
-import { aliasSchema, createUrlSchema, editUrlSchema } from "./validations"
+import type { AliasStatsResult, NamespaceRecord, UrlRecord } from "./schemas"
+import {
+  CodeConflictError,
+  NamespaceNotFoundError,
+  urlService,
+} from "./url-service"
+import {
+  aliasSchema,
+  createNamespaceSchema,
+  createUrlFormSchema,
+  editUrlSchema,
+  namespaceNameValidator,
+} from "./validations"
 
 const FORBIDDEN = "You don't have permission to modify URLs"
 const MANAGED =
   "This link belongs to a namespace managed by a service: it is read-only"
 
 /**
- * The actions below address URLs by id, so they could reach a link of a
- * managed namespace, which only its service token may change (as in the API).
+ * Links of a managed namespace are changed only by its service token, as in
+ * the API. Without login nobody can hold one, so nothing is managed.
  */
+async function isManagedNamespace(
+  namespace: string | null | undefined
+): Promise<boolean> {
+  if (!namespace || !isAuthEnabled()) return false
+  return namespaceService.isManaged(namespace)
+}
+
+/** Like `isManagedNamespace`, for the actions that address URLs by id. */
 async function isManagedUrl(urlId: number): Promise<boolean> {
   if (!isAuthEnabled()) return false
-  const namespace = await urlService.getUrlNamespace(urlId)
-  return namespace ? namespaceService.isManaged(namespace) : false
+  return isManagedNamespace(await urlService.getUrlNamespace(urlId))
+}
+
+/**
+ * The namespace argument of an action called with plain arguments (null:
+ * the root), or undefined when it isn't a valid name. Actions are public
+ * endpoints: their arguments are not typed at runtime.
+ */
+function parseNamespace(namespace: unknown): string | null | undefined {
+  if (namespace === null || namespace === undefined) return null
+  const parsed = namespaceNameValidator.safeParse(namespace)
+  return parsed.success ? parsed.data : undefined
 }
 
 type FormActionState = {
@@ -51,7 +79,7 @@ export async function createUrl(
   _prevState: FormActionState,
   formData: FormData
 ): Promise<FormActionState> {
-  const submission = parseWithZod(formData, { schema: createUrlSchema })
+  const submission = parseWithZod(formData, { schema: createUrlFormSchema })
 
   const result: FormActionState = {
     error: null,
@@ -63,12 +91,17 @@ export async function createUrl(
   }
 
   if (submission.status === "success") {
+    const namespace = submission.value.namespace ?? null
+    if (await isManagedNamespace(namespace)) {
+      return withFormError(result, submission, MANAGED)
+    }
     try {
       await urlService.createShortUrl(
         submission.value.url,
         submission.value.shortCode,
         submission.value.tags,
-        submission.value.aliases
+        submission.value.aliases,
+        namespace
       )
       result.error = null
     } catch (error) {
@@ -107,10 +140,15 @@ export async function editUrl(
         initialAliases,
         tags,
       } = submission.value
+      const namespace = submission.value.namespace ?? null
+      if (await isManagedNamespace(namespace)) {
+        return withFormError(result, submission, MANAGED)
+      }
       const updated = await urlService.updateUrl(currentShortCode, url, tags, {
         addAliases: aliases.filter((a) => !initialAliases.includes(a)),
         removeAliases: initialAliases.filter((a) => !aliases.includes(a)),
         newShortCode: shortCode,
+        namespace,
       })
       if (!updated) return withFormError(result, submission, "URL not found")
     } catch (error) {
@@ -124,20 +162,23 @@ export async function editUrl(
   return result
 }
 
+/** Deletes `shortCode` of `namespace` (null: the root). */
 export async function deleteUrl(
-  shortCode: string
+  shortCode: string,
+  namespace: string | null = null
 ): Promise<{ error: string | null }> {
   if (!canWrite(await getRole())) {
     return { error: FORBIDDEN }
   }
+  const ns = parseNamespace(namespace)
+  if (ns === undefined) return { error: "URL not found" }
+  if (await isManagedNamespace(ns)) return { error: MANAGED }
 
   try {
-    const deleted = await urlService.deleteUrl(shortCode)
+    const deleted = await urlService.deleteUrl(shortCode, ns)
     return { error: deleted ? null : "URL not found" }
   } catch (error) {
-    return {
-      error: error instanceof Error ? error.message : "Failed to delete URL",
-    }
+    return failure(error, "Failed to delete URL")
   }
 }
 
@@ -148,7 +189,12 @@ type ActionResult<T = null> = { error: string } | { error: null; data: T }
  * replaced by `fallback`, so database errors don't reach the browser.
  */
 function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof CodeConflictError) return error.message
+  if (
+    error instanceof CodeConflictError ||
+    error instanceof NamespaceNotFoundError
+  ) {
+    return error.message
+  }
   console.error(error)
   return fallback
 }
@@ -159,13 +205,16 @@ function failure(error: unknown, fallback: string): { error: string } {
 }
 
 export async function getAliasStats(
-  shortCode: string
+  shortCode: string,
+  namespace: string | null = null
 ): Promise<ActionResult<AliasStatsResult>> {
   if (!canRead(await getRole())) {
     return { error: "You don't have permission to view URLs" }
   }
+  const ns = parseNamespace(namespace)
+  if (ns === undefined) return { error: "URL not found" }
   try {
-    const stats = await urlService.getAliasStats(shortCode)
+    const stats = await urlService.getAliasStats(shortCode, ns)
     return stats ? { error: null, data: stats } : { error: "URL not found" }
   } catch (error) {
     return failure(error, "Failed to load alias stats")
@@ -218,4 +267,47 @@ export async function promoteAlias(
   } catch (error) {
     return failure(error, "Failed to promote alias")
   }
+}
+
+type NamespaceFormState = FormActionState & {
+  created: NamespaceRecord | null
+}
+
+export async function createNamespace(
+  // required by useActionState; every submission starts from a clean state
+  _prevState: NamespaceFormState,
+  formData: FormData
+): Promise<NamespaceFormState> {
+  const submission = parseWithZod(formData, { schema: createNamespaceSchema })
+  const result: NamespaceFormState = {
+    error: null,
+    lastResult: submission.reply(),
+    created: null,
+  }
+
+  if (!canWrite(await getRole())) {
+    return {
+      ...withFormError(result, submission, "Only admins can create namespaces"),
+      created: null,
+    }
+  }
+
+  if (submission.status === "success") {
+    try {
+      result.created = await namespaceService.createNamespace(
+        submission.value.name,
+        submission.value.description
+      )
+    } catch (error) {
+      return {
+        ...withFormError(
+          result,
+          submission,
+          errorMessage(error, "Failed to create namespace")
+        ),
+        created: null,
+      }
+    }
+  }
+  return result
 }
