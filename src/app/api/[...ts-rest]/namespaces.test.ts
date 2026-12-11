@@ -403,6 +403,35 @@ describe("/namespaces/:namespace/urls/:shortCode", () => {
       )
     ).toEqual(["A1"])
   })
+
+  it("lists the tags of a namespace, and /tags those of the root", async () => {
+    const { viewer } = await tokens()
+    const { urlService } = await import("@/lib/url-service")
+    await urlService.createShortUrl(
+      "https://g.org",
+      "a1",
+      ["chat", "ing"],
+      [],
+      "g"
+    )
+    await urlService.createShortUrl("https://x.org", "b1", ["other"], [], "x")
+    await urlService.createShortUrl("https://root.org", "r1", ["root"])
+    const service = await serviceToken("g")
+
+    for (const token of [viewer, service]) {
+      const response = await call("GET", "/namespaces/g/tags", token)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual(["chat", "ing"])
+    }
+    const root = await call("GET", "/tags", viewer)
+    expect(await root.json()).toEqual(["root"])
+
+    expect((await call("GET", "/namespaces/g/tags")).status).toBe(401)
+    expect((await call("GET", "/namespaces/x/tags", service)).status).toBe(403)
+    expect((await call("GET", "/namespaces/nope/tags", viewer)).status).toBe(
+      404
+    )
+  })
 })
 
 describe("/namespaces/:namespace/sync", () => {
