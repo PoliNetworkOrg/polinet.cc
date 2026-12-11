@@ -1,6 +1,7 @@
 import type { Pool } from "pg"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { newTestDb } from "@/test/pg-mem"
+import { sameNamespace } from "./code-locks"
 
 const SCHEMA_SQL = `
   CREATE TABLE namespaces (
@@ -231,5 +232,165 @@ describe("alias actions", () => {
     await apiTokenService.createServiceToken(ADA, "backend", "g")
     caller.authEnabled = false
     expect((await actions.removeAlias(record.id, "docs")).error).toBeNull()
+  })
+})
+
+describe("URL actions in namespaces", () => {
+  const NO_STATE = { error: null, lastResult: null }
+
+  async function codesIn(namespace: string | null) {
+    const { rows } = await pool.query(
+      `SELECT short_code, original_url FROM urls
+       WHERE ${sameNamespace("namespace", "$1")} ORDER BY short_code`,
+      [namespace]
+    )
+    return rows.map((row) => `${row.short_code}=${row.original_url}`)
+  }
+
+  function editForm(fields: Record<string, string>) {
+    return form({ url: "https://g.org/edited", ...fields })
+  }
+
+  it("create, edit and delete links of an unmanaged namespace", async () => {
+    const actions = await import("./actions")
+    signIn("admin")
+
+    const created = await actions.createUrl(
+      NO_STATE,
+      form({ url: "https://g.org", shortCode: "abc", namespace: "g" })
+    )
+    expect(created.error).toBeNull()
+    expect(await codesIn("g")).toEqual(["ABC=https://g.org"])
+    expect(await codesIn(null)).toEqual([])
+
+    const edited = await actions.editUrl(
+      NO_STATE,
+      editForm({ currentShortCode: "ABC", shortCode: "abc", namespace: "g" })
+    )
+    expect(edited.error).toBeNull()
+    expect(await codesIn("g")).toEqual(["ABC=https://g.org/edited"])
+
+    const stats = await actions.getAliasStats("abc", "g")
+    expect(stats.error).toBeNull()
+
+    expect(await actions.deleteUrl("abc", "g")).toEqual({ error: null })
+    expect(await codesIn("g")).toEqual([])
+  })
+
+  it("refuse links of a managed namespace, also when called directly", async () => {
+    const actions = await import("./actions")
+    const { urlService } = await import("./url-service")
+    const { apiTokenService } = await import("./api-tokens")
+    await urlService.createShortUrl("https://g.org", "main", [], [], "g")
+    await apiTokenService.createServiceToken(ADA, "backend", "g")
+    signIn("admin")
+
+    const created = await actions.createUrl(
+      NO_STATE,
+      form({ url: "https://g.org/new", shortCode: "new", namespace: "g" })
+    )
+    const edited = await actions.editUrl(
+      NO_STATE,
+      editForm({ currentShortCode: "MAIN", shortCode: "MAIN", namespace: "g" })
+    )
+    const deleted = await actions.deleteUrl("main", "g")
+    for (const result of [created, edited, deleted]) {
+      expect(result.error).toMatch(/managed/)
+    }
+    expect(await codesIn("g")).toEqual(["MAIN=https://g.org"])
+
+    // the root is not affected, and without login nothing is managed
+    expect(
+      (
+        await actions.createUrl(
+          NO_STATE,
+          form({ url: "https://example.com", shortCode: "root" })
+        )
+      ).error
+    ).toBeNull()
+    caller.authEnabled = false
+    expect(await actions.deleteUrl("main", "g")).toEqual({ error: null })
+  })
+
+  it("report unknown namespaces and ignore malformed ones", async () => {
+    const actions = await import("./actions")
+    signIn("admin")
+
+    const created = await actions.createUrl(
+      NO_STATE,
+      form({ url: "https://x.org", shortCode: "abc", namespace: "nope" })
+    )
+    expect(created.error).toMatch(/"nope" does not exist/)
+
+    const invalid = await actions.createUrl(
+      NO_STATE,
+      form({ url: "https://x.org", shortCode: "abc", namespace: "NOPE!" })
+    )
+    expect(invalid.lastResult?.status).toBe("error")
+    expect(await codesIn(null)).toEqual([])
+
+    for (const namespace of ["../g", { name: "g" }] as unknown as string[]) {
+      expect(await actions.deleteUrl("abc", namespace)).toEqual({
+        error: "URL not found",
+      })
+      expect(await actions.getAliasStats("abc", namespace)).toEqual({
+        error: "URL not found",
+      })
+    }
+  })
+
+  it("keep viewers out", async () => {
+    const actions = await import("./actions")
+    signIn("viewer")
+
+    const created = await actions.createUrl(
+      NO_STATE,
+      form({ url: "https://g.org", shortCode: "abc", namespace: "g" })
+    )
+    expect(created.error).toMatch(/permission/)
+    expect((await actions.deleteUrl("abc", "g")).error).toMatch(/permission/)
+    expect(await codesIn("g")).toEqual([])
+  })
+})
+
+describe("createNamespace", () => {
+  const NO_STATE = { error: null, lastResult: null, created: null }
+
+  it("lets admins create namespaces", async () => {
+    const actions = await import("./actions")
+    signIn("admin")
+
+    const result = await actions.createNamespace(
+      NO_STATE,
+      form({ name: "docs", description: "Documentation" })
+    )
+    expect(result.error).toBeNull()
+    expect(result.created).toMatchObject({
+      name: "docs",
+      description: "Documentation",
+      managed: false,
+    })
+  })
+
+  it("refuses viewers, and names that are invalid, reserved or taken", async () => {
+    const actions = await import("./actions")
+    signIn("viewer")
+    const denied = await actions.createNamespace(NO_STATE, form({ name: "x" }))
+    expect(denied.error).toMatch(/admins/)
+    expect(denied.created).toBeNull()
+
+    signIn("admin")
+    const invalid = await actions.createNamespace(
+      NO_STATE,
+      form({ name: "Bad!" })
+    )
+    expect(invalid.lastResult?.status).toBe("error")
+    for (const name of ["admin", "g"]) {
+      const result = await actions.createNamespace(NO_STATE, form({ name }))
+      expect(result.error).toMatch(/reserved|exists/)
+      expect(result.created).toBeNull()
+    }
+    const { rows } = await pool.query("SELECT name FROM namespaces")
+    expect(rows.map((row) => row.name)).toEqual(["g"])
   })
 })

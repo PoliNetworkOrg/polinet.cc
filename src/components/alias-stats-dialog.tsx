@@ -10,7 +10,7 @@ import {
   removeAlias,
 } from "@/lib/actions"
 import type { AliasStatsResult, UrlRecord } from "@/lib/schemas"
-import { relativeTime } from "@/lib/utils"
+import { relativeTime, shortPath } from "@/lib/utils"
 import { Button } from "./ui/button"
 import {
   Dialog,
@@ -46,11 +46,11 @@ export function AliasStatsDialog({
   // for a previous URL can't overwrite or close the current one.
   const session = useRef(0)
 
-  const refresh = async (shortCode: string) => {
+  const refresh = async (shortCode: string, namespace: string | null) => {
     const current = session.current
     setLoading(true)
     try {
-      const result = await getAliasStats(shortCode)
+      const result = await getAliasStats(shortCode, namespace)
       if (current !== session.current) return
       if (result.error !== null) {
         setStats(null)
@@ -73,7 +73,7 @@ export function AliasStatsDialog({
     if (open && url) {
       setAliasInput("")
       setStats(null)
-      refresh(url.short_code)
+      refresh(url.short_code, url.namespace)
     }
   }, [open, url?.id])
 
@@ -93,7 +93,7 @@ export function AliasStatsDialog({
       }
       setAliasInput("")
       onChanged()
-      await refresh(url.short_code)
+      await refresh(url.short_code, url.namespace)
     } catch {
       toast.error("Failed to add alias")
     } finally {
@@ -112,7 +112,7 @@ export function AliasStatsDialog({
         return
       }
       onChanged()
-      await refresh(url.short_code)
+      await refresh(url.short_code, url.namespace)
     } catch {
       toast.error("Failed to remove alias")
     } finally {
@@ -131,7 +131,9 @@ export function AliasStatsDialog({
       if (error !== null) {
         toast.error(error)
       } else {
-        toast.success(`/${aliasCode} is now the primary code`)
+        toast.success(
+          `${shortPath(url.namespace, aliasCode)} is now the primary code`
+        )
         onClose()
       }
     } catch {
@@ -146,8 +148,8 @@ export function AliasStatsDialog({
       <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-mono">
-            <GitBranch className="h-4 w-4 shrink-0 text-muted-foreground" />/
-            {url.short_code}
+            <GitBranch className="h-4 w-4 shrink-0 text-muted-foreground" />
+            {shortPath(url.namespace, url.short_code)}
           </DialogTitle>
           <DialogDescription>
             {canModify
@@ -192,7 +194,9 @@ export function AliasStatsDialog({
         ) : (
           <div className="flex flex-col divide-y rounded-md border overflow-hidden">
             <div className="flex items-center gap-3 px-3 py-2 text-sm bg-muted/40">
-              <span className="flex-1 font-mono">/{url.short_code}</span>
+              <span className="flex-1 font-mono">
+                {shortPath(url.namespace, url.short_code)}
+              </span>
               <span className="text-xs text-muted-foreground">primary</span>
               <span className="w-20 text-right tabular-nums">
                 {stats.urlClickCount} clicks
@@ -221,7 +225,7 @@ export function AliasStatsDialog({
                   className="flex items-center gap-3 px-3 py-2 text-sm"
                 >
                   <span className="flex-1 font-mono truncate">
-                    /{a.alias_code}
+                    {shortPath(url.namespace, a.alias_code)}
                   </span>
                   <span className="w-20 text-right tabular-nums">
                     {a.click_count} clicks

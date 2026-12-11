@@ -18,9 +18,17 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { createUrl } from "@/lib/actions"
-import { getTagColor } from "@/lib/utils"
-import { createUrlSchema } from "@/lib/validations"
+import type { NamespaceRecord } from "@/lib/schemas"
+import { getTagColor, shortPath } from "@/lib/utils"
+import { createUrlFormSchema } from "@/lib/validations"
 import { RandomText } from "./random-text"
 import { Badge } from "./ui/badge"
 
@@ -28,7 +36,13 @@ interface CreateUrlDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSuccess: () => void
+  /** the namespaces the user may create links in, besides the root */
+  namespaces: NamespaceRecord[]
+  /** preselected when the dialog opens; null is the root */
+  defaultNamespace: string | null
 }
+
+const ROOT_VALUE = "__root__"
 
 /** Inline alias chip input — Enter adds an alias short code */
 function AliasChipInput({
@@ -192,6 +206,8 @@ export function CreateUrlDialog({
   open,
   onOpenChange,
   onSuccess,
+  namespaces,
+  defaultNamespace,
 }: CreateUrlDialogProps) {
   const domain = useDomain()
   const [{ error, lastResult }, action, pending] = useActionState(createUrl, {
@@ -200,11 +216,12 @@ export function CreateUrlDialog({
   })
   const [aliases, setAliases] = useState<string[]>([])
   const [tags, setTags] = useState<string[]>([])
+  const [namespace, setNamespace] = useState<string | null>(defaultNamespace)
   const [form, fields] = useForm({
     lastResult,
-    constraint: getZodConstraint(createUrlSchema),
+    constraint: getZodConstraint(createUrlFormSchema),
     onValidate: ({ formData }) =>
-      parseWithZod(formData, { schema: createUrlSchema }),
+      parseWithZod(formData, { schema: createUrlFormSchema }),
     shouldValidate: "onBlur",
     shouldRevalidate: "onInput",
   })
@@ -233,6 +250,11 @@ export function CreateUrlDialog({
     }
   }, [open])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: preselect only when the dialog opens, not when the list behind it changes
+  useEffect(() => {
+    if (open) setNamespace(defaultNamespace)
+  }, [open])
+
   const randomCode = useCallback(() => nanoid(8), [])
   const isRandom = !(fields.shortCode.value && fields.shortCode.valid)
 
@@ -244,11 +266,44 @@ export function CreateUrlDialog({
           <DialogDescription>
             Enter a URL to create a shortened version. Optionally specify a
             custom short code.
+            {namespace && " Codes in a namespace are case-insensitive."}
           </DialogDescription>
         </DialogHeader>
         <form {...getFormProps(form, {})} action={action}>
           <div>{form.errors}</div>
           <div className="grid grid-cols-4 gap-x-4 py-4">
+            {namespaces.length > 0 && (
+              <div className="grid col-span-4 grid-cols-4 items-center gap-4 mb-4">
+                <Label className="text-right">Namespace</Label>
+                <div className="col-span-3">
+                  <Select
+                    value={namespace ?? ROOT_VALUE}
+                    onValueChange={(value) =>
+                      setNamespace(value === ROOT_VALUE ? null : value)
+                    }
+                  >
+                    <SelectTrigger className="w-full" aria-label="Namespace">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ROOT_VALUE}>Root</SelectItem>
+                      {namespaces.map((ns) => (
+                        <SelectItem key={ns.name} value={ns.name}>
+                          <span className="font-mono">/{ns.name}</span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            )}
+            {namespace && (
+              <input
+                type="hidden"
+                name={fields.namespace.name}
+                value={namespace}
+              />
+            )}
             <span
               id={fields.url.errorId}
               className="text-xs col-start-2 col-span-3 text-red-600 text-center"
@@ -309,16 +364,20 @@ export function CreateUrlDialog({
           <p className="text-xs">Preview: </p>
           <div className="text-sm p-4 border rounded-md border-border mb-4 mt-1 flex flex-col gap-1 bg-muted/50 text-muted-foreground">
             <p className="font-mono mx-auto">
-              https://{domain}/
-              {isRandom ? (
-                <RandomText generate={randomCode} />
-              ) : (
-                <span>{fields.shortCode.value}</span>
-              )}
+              https://{domain}/{namespace && `${namespace}/`}
+              {/* codes in a namespace are stored upper-case */}
+              <span className={namespace ? "uppercase" : undefined}>
+                {isRandom ? (
+                  <RandomText generate={randomCode} />
+                ) : (
+                  fields.shortCode.value
+                )}
+              </span>
             </p>
             {aliases.map((alias) => (
               <p key={alias} className="font-mono mx-auto text-xs opacity-70">
-                https://{domain}/{alias}
+                https://{domain}
+                {shortPath(namespace, namespace ? alias.toUpperCase() : alias)}
               </p>
             ))}
           </div>
