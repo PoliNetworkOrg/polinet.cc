@@ -248,8 +248,10 @@ export class UrlService {
     } = {}
   ): Promise<UrlRecord | null> {
     const namespace = options.namespace ?? null
+    // deduplicated: a code added twice would conflict with itself, and in a
+    // namespace "docs" and "DOCS" are the same code
     const normalize = (codes?: string[]) =>
-      codes?.map((code) => normalizeCode(code, namespace))
+      codes && [...new Set(codes.map((code) => normalizeCode(code, namespace)))]
     const code = normalizeCode(shortCode, namespace)
     const newShortCode =
       options.newShortCode && normalizeCode(options.newShortCode, namespace)
