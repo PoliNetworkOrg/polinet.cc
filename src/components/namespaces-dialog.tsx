@@ -1,6 +1,11 @@
 "use client"
 
-import { getFormProps, getInputProps, useForm } from "@conform-to/react"
+import {
+  getFormProps,
+  getInputProps,
+  type SubmissionResult,
+  useForm,
+} from "@conform-to/react"
 import { getZodConstraint, parseWithZod } from "@conform-to/zod/v4"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Copy, FolderTree, KeyRound, Lock, Trash2 } from "lucide-react"
@@ -26,7 +31,11 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { createNamespace } from "@/lib/actions"
-import type { NamespaceRecord, ServiceTokenSummary } from "@/lib/schemas"
+import type {
+  CreatedServiceToken,
+  NamespaceRecord,
+  ServiceTokenSummary,
+} from "@/lib/schemas"
 import {
   createServiceToken,
   listServiceTokens,
@@ -131,11 +140,21 @@ function CreateNamespaceForm({
 }
 
 function ServiceTokens({
+  action,
+  lastResult,
   namespaces,
   onChanged,
+  onTokenDismissed,
+  pending,
+  revealedToken,
 }: {
+  action: (formData: FormData) => void
+  lastResult: SubmissionResult<string[]> | null
   namespaces: NamespaceRecord[]
   onChanged: () => void
+  onTokenDismissed: (id: number) => void
+  pending: boolean
+  revealedToken: CreatedServiceToken | null
 }) {
   const queryClient = useQueryClient()
   const { data: tokens, isLoading } = useQuery({
@@ -143,10 +162,6 @@ function ServiceTokens({
     queryFn: () => listServiceTokens(),
   })
 
-  const [{ error, lastResult, createdToken }, action, pending] = useActionState(
-    createServiceToken,
-    { error: null, lastResult: null, createdToken: null }
-  )
   const [picked, setNamespace] = useState<string | null>(null)
   // the first namespace until one is picked, also when the list changes
   const namespace = namespaces.some((ns) => ns.name === picked)
@@ -161,24 +176,6 @@ function ServiceTokens({
     shouldRevalidate: "onInput",
   })
   const formRef = useRef<HTMLFormElement>(null)
-  // as in the personal tokens dialog: shown until the user dismisses it
-  const [dismissedTokenId, setDismissedTokenId] = useState<number | null>(null)
-  const revealedToken =
-    createdToken && createdToken.id !== dismissedTokenId ? createdToken : null
-
-  const onChangedRef = useRef(onChanged)
-  useEffect(() => {
-    onChangedRef.current = onChanged
-  })
-
-  useEffect(() => {
-    if (lastResult && createdToken) {
-      queryClient.invalidateQueries({ queryKey: ["service-tokens"] })
-      onChangedRef.current()
-    } else if (lastResult && error) {
-      toast.error(`Error creating service token: ${error}`)
-    }
-  }, [lastResult, createdToken, error, queryClient])
 
   const [revokingId, setRevokingId] = useState<number | null>(null)
   const handleRevoke = async (token: ServiceTokenSummary) => {
@@ -196,7 +193,7 @@ function ServiceTokens({
       } else {
         toast.success("Service token revoked")
         queryClient.invalidateQueries({ queryKey: ["service-tokens"] })
-        onChangedRef.current()
+        onChanged()
       }
     } catch (error) {
       toast.error("Failed to revoke service token")
@@ -217,11 +214,7 @@ function ServiceTokens({
         </p>
       </div>
 
-      {namespaces.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          Create a namespace first.
-        </p>
-      ) : revealedToken ? (
+      {revealedToken ? (
         <div className="space-y-3 rounded-md border border-border bg-muted/50 p-4">
           <p className="text-sm font-medium">
             Copy the token for /{revealedToken.namespace} now — you won't be
@@ -247,12 +240,16 @@ function ServiceTokens({
             size="sm"
             onClick={() => {
               formRef.current?.reset()
-              setDismissedTokenId(revealedToken.id)
+              onTokenDismissed(revealedToken.id)
             }}
           >
             Done
           </Button>
         </div>
+      ) : namespaces.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Create a namespace first.
+        </p>
       ) : (
         <form
           {...getFormProps(form, {})}
@@ -350,6 +347,31 @@ export function NamespacesDialog({
   authEnabled,
   onChanged,
 }: NamespacesDialogProps) {
+  const queryClient = useQueryClient()
+  // DialogContent unmounts on close, but an issued token can only be shown
+  // from this action result.
+  const [{ error, lastResult, createdToken }, action, pending] = useActionState(
+    createServiceToken,
+    { error: null, lastResult: null, createdToken: null }
+  )
+  const [dismissedTokenId, setDismissedTokenId] = useState<number | null>(null)
+  const revealedToken =
+    createdToken && createdToken.id !== dismissedTokenId ? createdToken : null
+
+  const onChangedRef = useRef(onChanged)
+  useEffect(() => {
+    onChangedRef.current = onChanged
+  })
+
+  useEffect(() => {
+    if (lastResult && createdToken) {
+      void queryClient.invalidateQueries({ queryKey: ["service-tokens"] })
+      onChangedRef.current()
+    } else if (lastResult && error) {
+      toast.error(`Error creating service token: ${error}`)
+    }
+  }, [lastResult, createdToken, error, queryClient])
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[600px] max-h-[90vh] overflow-y-auto flex flex-col">
@@ -390,7 +412,15 @@ export function NamespacesDialog({
         <CreateNamespaceForm onCreated={onChanged} />
 
         {authEnabled ? (
-          <ServiceTokens namespaces={namespaces} onChanged={onChanged} />
+          <ServiceTokens
+            action={action}
+            lastResult={lastResult}
+            namespaces={namespaces}
+            onChanged={() => onChangedRef.current()}
+            onTokenDismissed={setDismissedTokenId}
+            pending={pending}
+            revealedToken={revealedToken}
+          />
         ) : (
           <p className="text-sm text-muted-foreground">
             Service tokens need login to be configured: without it the API takes

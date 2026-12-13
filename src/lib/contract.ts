@@ -157,8 +157,18 @@ export const contract = c.router(
       responses: {
         200: z.array(z.string()),
       },
+      summary: "Get all distinct tags in use",
+      description: `${READ_DESCRIPTION} Includes root and namespaced URLs.`,
+    },
+    getRootTags: {
+      method: "GET",
+      path: "/tags/root",
+      responses: {
+        200: z.array(z.string()),
+        403: APIError,
+      },
       summary: "Get all distinct tags in use by root URLs",
-      description: `${READ_DESCRIPTION} The tags of a namespace are at \`/namespaces/:namespace/tags\`.`,
+      description: READ_DESCRIPTION,
     },
     addTag: {
       method: "POST",

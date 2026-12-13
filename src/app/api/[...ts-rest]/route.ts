@@ -239,6 +239,12 @@ const handler = createNextHandler(
         body: tags,
       }
     },
+    getRootTags: async ({ headers }) => {
+      const auth = await authorize(headers, canRead)
+      if (!auth.ok) return auth.response
+
+      return { status: 200, body: await urlService.getAllTags(null) }
+    },
     addTag: async ({ params, body, headers }) => {
       const auth = await authorize(headers, canWrite)
       if (!auth.ok) return auth.response

@@ -59,9 +59,9 @@ export async function lockCodes(
 }
 
 /**
- * Serializes the writes of the namespace endpoints on one namespace: upserts,
- * syncs and deletes. Taken before any row or code lock. `*` can't be part of
- * a code, so the key never matches a code's.
+ * Serializes namespace writes from the API and dashboard. Taken before any
+ * row or code lock. `*` can't be part of a code, so its lock input differs
+ * from a code's.
  */
 export async function lockNamespace(
   client: QueryClient,

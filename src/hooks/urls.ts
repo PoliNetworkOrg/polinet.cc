@@ -91,7 +91,10 @@ async function fetchAllTags(
   namespace: string | null,
   apiToken?: string
 ): Promise<string[]> {
-  const response = await fetch(`/api${namespacePrefix(namespace)}/tags`, {
+  const path = namespace
+    ? `/api${namespacePrefix(namespace)}/tags`
+    : "/api/tags/root"
+  const response = await fetch(path, {
     headers: authHeaders(apiToken),
   })
   if (!response.ok) {

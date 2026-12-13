@@ -408,7 +408,7 @@ describe("/namespaces/:namespace/urls/:shortCode", () => {
     ).toEqual(["A1"])
   })
 
-  it("lists the tags of a namespace, and /tags those of the root", async () => {
+  it("lists aggregate, root and namespace tags separately", async () => {
     const { viewer } = await tokens()
     const { urlService } = await import("@/lib/url-service")
     await urlService.createShortUrl(
@@ -427,9 +427,16 @@ describe("/namespaces/:namespace/urls/:shortCode", () => {
       expect(response.status).toBe(200)
       expect(await response.json()).toEqual(["chat", "ing"])
     }
-    const root = await call("GET", "/tags", viewer)
+    const all = await call("GET", "/tags", viewer)
+    expect(all.status).toBe(200)
+    expect(await all.json()).toEqual(["chat", "ing", "other", "root"])
+
+    const root = await call("GET", "/tags/root", viewer)
+    expect(root.status).toBe(200)
     expect(await root.json()).toEqual(["root"])
 
+    expect((await call("GET", "/tags/root")).status).toBe(401)
+    expect((await call("GET", "/tags/root", service)).status).toBe(403)
     expect((await call("GET", "/namespaces/g/tags")).status).toBe(401)
     expect((await call("GET", "/namespaces/x/tags", service)).status).toBe(403)
     expect((await call("GET", "/namespaces/nope/tags", viewer)).status).toBe(

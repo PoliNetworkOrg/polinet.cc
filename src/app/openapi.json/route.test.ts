@@ -76,11 +76,12 @@ describe("GET /openapi.json", () => {
     })
   })
 
-  it("documents the namespace endpoints", async () => {
+  it("documents the namespace and root tag endpoints", async () => {
     const doc = await getDocument()
 
     expect(Object.keys(doc.paths)).toEqual(
       expect.arrayContaining([
+        "/tags/root",
         "/namespaces",
         "/namespaces/{namespace}/tags",
         "/namespaces/{namespace}/urls",
