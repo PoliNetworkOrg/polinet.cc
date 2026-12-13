@@ -75,4 +75,31 @@ describe("GET /openapi.json", () => {
       maximum: 100,
     })
   })
+
+  it("documents the namespace endpoints", async () => {
+    const doc = await getDocument()
+
+    expect(Object.keys(doc.paths)).toEqual(
+      expect.arrayContaining([
+        "/namespaces",
+        "/namespaces/{namespace}/urls",
+        "/namespaces/{namespace}/urls/{shortCode}",
+        "/namespaces/{namespace}/sync",
+      ])
+    )
+    const upsert = doc.paths["/namespaces/{namespace}/urls/{shortCode}"].put
+    expect(Object.keys(upsert.responses)).toEqual(
+      expect.arrayContaining(["200", "201", "400", "401", "403", "404"])
+    )
+    const params: { name: string; in: string; schema: Schema }[] =
+      upsert.parameters
+    expect(params.find((p) => p.name === "namespace")?.schema).toMatchObject({
+      pattern: "^[a-z0-9]{1,8}$",
+    })
+    const sync = doc.paths["/namespaces/{namespace}/sync"].post
+    expect(Object.keys(sync.responses)).toContain("413")
+    expect(
+      jsonSchema(sync.requestBody.content).properties?.prune
+    ).toMatchObject({ type: "boolean", default: false })
+  })
 })

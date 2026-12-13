@@ -121,3 +121,11 @@ export const CreatedServiceToken = ServiceTokenSummary.extend({
   token: z.string(),
 })
 export type CreatedServiceToken = z.infer<typeof CreatedServiceToken>
+
+export const SyncResult = z.object({
+  created: z.number().int().nonnegative(),
+  updated: z.number().int().nonnegative(),
+  unchanged: z.number().int().nonnegative(),
+  deleted: z.number().int().nonnegative(),
+})
+export type SyncResult = z.infer<typeof SyncResult>

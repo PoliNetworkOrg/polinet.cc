@@ -14,14 +14,18 @@ const SCHEMA_SQL = `
     name VARCHAR(100) NOT NULL,
     token_hash CHAR(64) UNIQUE NOT NULL,
     token_prefix VARCHAR(16) NOT NULL,
-    role VARCHAR(10),
-    kind VARCHAR(10) NOT NULL DEFAULT 'personal',
+    -- as init.sql, but pg-mem fails a CHECK that evaluates to NULL where
+    -- Postgres passes it: hence the explicit NULL for service tokens
+    role VARCHAR(10) CHECK (role IS NULL OR role IN ('admin', 'viewer')),
+    kind VARCHAR(10) NOT NULL DEFAULT 'personal' CHECK (kind IN ('personal', 'session', 'service')),
     namespace VARCHAR(8) REFERENCES namespaces(name),
     owner_sub VARCHAR(255) NOT NULL,
     owner_name VARCHAR(255) NOT NULL,
     owner_email VARCHAR(255) NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    last_used_at TIMESTAMP WITH TIME ZONE
+    last_used_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT api_tokens_service_namespace CHECK ((kind = 'service') = (namespace IS NOT NULL)),
+    CONSTRAINT api_tokens_service_role CHECK ((kind = 'service') = (role IS NULL))
   );
 `
 

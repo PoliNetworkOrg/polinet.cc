@@ -12,7 +12,7 @@ export type AuthResult =
   | { ok: true; caller: Caller }
   | { ok: false; response: Denied }
 
-const UNAUTHENTICATED: Denied = {
+export const UNAUTHENTICATED: Denied = {
   status: 401,
   body: { error: "Missing or invalid API token" },
 }
