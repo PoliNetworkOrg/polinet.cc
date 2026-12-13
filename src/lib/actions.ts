@@ -2,12 +2,25 @@
 
 import type { SubmissionResult } from "@conform-to/react"
 import { parseWithZod } from "@conform-to/zod/v4"
-import { canRead, canWrite, getRole } from "./auth"
+import { canRead, canWrite, getRole, isAuthEnabled } from "./auth"
+import { namespaceService } from "./namespace-service"
 import type { AliasStatsResult, UrlRecord } from "./schemas"
 import { CodeConflictError, urlService } from "./url-service"
 import { aliasSchema, createUrlSchema, editUrlSchema } from "./validations"
 
 const FORBIDDEN = "You don't have permission to modify URLs"
+const MANAGED =
+  "This link belongs to a namespace managed by a service: it is read-only"
+
+/**
+ * The actions below address URLs by id, so they could reach a link of a
+ * managed namespace, which only its service token may change (as in the API).
+ */
+async function isManagedUrl(urlId: number): Promise<boolean> {
+  if (!isAuthEnabled()) return false
+  const namespace = await urlService.getUrlNamespace(urlId)
+  return namespace ? namespaceService.isManaged(namespace) : false
+}
 
 type FormActionState = {
   error: string | null
@@ -164,6 +177,7 @@ export async function addAlias(
   aliasCode: string
 ): Promise<ActionResult> {
   if (!canWrite(await getRole())) return { error: FORBIDDEN }
+  if (await isManagedUrl(urlId)) return { error: MANAGED }
   const parsed = aliasSchema.safeParse({ aliasCode: aliasCode.trim() })
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid alias" }
@@ -181,6 +195,7 @@ export async function removeAlias(
   aliasCode: string
 ): Promise<ActionResult> {
   if (!canWrite(await getRole())) return { error: FORBIDDEN }
+  if (await isManagedUrl(urlId)) return { error: MANAGED }
   try {
     const removed = await urlService.removeAlias(urlId, aliasCode)
     return removed ? { error: null, data: null } : { error: "Alias not found" }
@@ -194,6 +209,7 @@ export async function promoteAlias(
   aliasCode: string
 ): Promise<ActionResult<UrlRecord>> {
   if (!canWrite(await getRole())) return { error: FORBIDDEN }
+  if (await isManagedUrl(urlId)) return { error: MANAGED }
   try {
     const promoted = await urlService.promoteAlias(urlId, aliasCode)
     return promoted

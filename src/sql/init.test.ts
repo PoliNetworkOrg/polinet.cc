@@ -172,4 +172,60 @@ describe("init.sql", () => {
       )
     ).toThrow()
   })
+
+  it("replaces is_session with a token kind, keeping every token", () => {
+    const db = newDb({ noAstCoverageCheck: true })
+    db.public.none(`
+      CREATE TABLE api_tokens (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        token_hash CHAR(64) UNIQUE NOT NULL,
+        token_prefix VARCHAR(16) NOT NULL,
+        role VARCHAR(10) NOT NULL CHECK (role IN ('admin', 'viewer')),
+        is_session BOOLEAN NOT NULL DEFAULT FALSE,
+        owner_sub VARCHAR(255) NOT NULL,
+        owner_name VARCHAR(255) NOT NULL,
+        owner_email VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        last_used_at TIMESTAMP WITH TIME ZONE
+      );
+      INSERT INTO api_tokens
+        (name, token_hash, token_prefix, role, is_session, owner_sub, owner_name, owner_email)
+      VALUES
+        ('CI', '${"a".repeat(64)}', 'pn_aaaaaa', 'admin', FALSE, 'u1', 'Ada', 'ada@example.com'),
+        ('Dashboard session', '${"b".repeat(64)}', 'pn_bbbbbb', 'viewer', TRUE, 'u1', 'Ada', 'ada@example.com');
+    `)
+
+    // the click columns (urls is created here), then kind and is_session
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(5)
+    expect(runInitSql(db, INIT_SQL)).toEqual([])
+
+    expect(
+      db.public.many(
+        "SELECT name, role, kind, namespace FROM api_tokens ORDER BY id"
+      )
+    ).toEqual([
+      { name: "CI", role: "admin", kind: "personal", namespace: null },
+      {
+        name: "Dashboard session",
+        role: "viewer",
+        kind: "session",
+        namespace: null,
+      },
+    ])
+    expect(() => db.public.many("SELECT is_session FROM api_tokens")).toThrow()
+
+    // a service token has a namespace and no role
+    const service = (role: string, namespace: string) =>
+      db.public.none(`
+        INSERT INTO api_tokens
+          (name, token_hash, token_prefix, role, kind, namespace, owner_sub, owner_name, owner_email)
+        VALUES ('svc', '${"c".repeat(64)}', 'pns_cccccc', ${role}, 'service', ${namespace}, 'u1', 'Ada', 'ada@example.com')
+      `)
+    db.public.none("INSERT INTO namespaces (name) VALUES ('g')")
+    expect(() => service("'admin'", "'g'")).toThrow()
+    expect(() => service("NULL", "NULL")).toThrow()
+    // the valid row (NULL role, a namespace) is checked on a real Postgres:
+    // pg-mem fails a CHECK that evaluates to NULL, Postgres passes it
+  })
 })

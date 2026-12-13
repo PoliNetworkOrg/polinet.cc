@@ -44,6 +44,21 @@ const SCHEMA_SQL = `
     tag_name VARCHAR(50) NOT NULL,
     PRIMARY KEY (url_id, tag_name)
   );
+
+  CREATE TABLE api_tokens (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    token_hash CHAR(64) UNIQUE NOT NULL,
+    token_prefix VARCHAR(16) NOT NULL,
+    role VARCHAR(10),
+    kind VARCHAR(10) NOT NULL DEFAULT 'personal',
+    namespace VARCHAR(8) REFERENCES namespaces(name),
+    owner_sub VARCHAR(255) NOT NULL,
+    owner_name VARCHAR(255) NOT NULL,
+    owner_email VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    last_used_at TIMESTAMP WITH TIME ZONE
+  );
 `
 
 let pool: Pool

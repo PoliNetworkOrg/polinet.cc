@@ -8,10 +8,15 @@ export class NamespaceService {
   private pool = getPool()
 
   async listNamespaces(): Promise<NamespaceRecord[]> {
-    const result = await this.pool.query(
-      "SELECT name, description, created_at FROM namespaces ORDER BY name"
+    const [namespaces, managed] = await Promise.all([
+      this.pool.query(
+        "SELECT name, description, created_at FROM namespaces ORDER BY name"
+      ),
+      this.managedNamespaces(),
+    ])
+    return namespaces.rows.map((row) =>
+      NamespaceRecord.parse({ ...row, managed: managed.has(row.name) })
     )
-    return result.rows.map((row) => NamespaceRecord.parse(row))
   }
 
   async getNamespace(name: string): Promise<NamespaceRecord | null> {
@@ -19,7 +24,30 @@ export class NamespaceService {
       "SELECT name, description, created_at FROM namespaces WHERE name = $1",
       [name]
     )
-    return result.rows[0] ? NamespaceRecord.parse(result.rows[0]) : null
+    if (!result.rows[0]) return null
+    return NamespaceRecord.parse({
+      ...result.rows[0],
+      managed: await this.isManaged(name),
+    })
+  }
+
+  /**
+   * A namespace with a service token is managed: a machine writes its links,
+   * and people can only read them.
+   */
+  async isManaged(name: string): Promise<boolean> {
+    const result = await this.pool.query(
+      "SELECT 1 FROM api_tokens WHERE kind = 'service' AND namespace = $1 LIMIT 1",
+      [name]
+    )
+    return Boolean(result.rows[0])
+  }
+
+  private async managedNamespaces(): Promise<Set<string>> {
+    const result = await this.pool.query(
+      "SELECT DISTINCT namespace FROM api_tokens WHERE kind = 'service'"
+    )
+    return new Set(result.rows.map((row) => row.namespace as string))
   }
 
   /**
@@ -73,7 +101,7 @@ export class NamespaceService {
         [name, description]
       )
       await client.query("COMMIT")
-      return NamespaceRecord.parse(result.rows[0])
+      return NamespaceRecord.parse({ ...result.rows[0], managed: false })
     } catch (error) {
       await client.query("ROLLBACK")
       throw error

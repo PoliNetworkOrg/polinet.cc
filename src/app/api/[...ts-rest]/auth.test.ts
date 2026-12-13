@@ -51,8 +51,9 @@ const SCHEMA_SQL = `
     name VARCHAR(100) NOT NULL,
     token_hash CHAR(64) UNIQUE NOT NULL,
     token_prefix VARCHAR(16) NOT NULL,
-    role VARCHAR(10) NOT NULL,
-    is_session BOOLEAN NOT NULL DEFAULT FALSE,
+    role VARCHAR(10),
+    kind VARCHAR(10) NOT NULL DEFAULT 'personal',
+    namespace VARCHAR(8) REFERENCES namespaces(name),
     owner_sub VARCHAR(255) NOT NULL,
     owner_name VARCHAR(255) NOT NULL,
     owner_email VARCHAR(255) NOT NULL,
@@ -151,6 +152,92 @@ describe("REST API bearer token authorization", () => {
       })
     )
     expect(response.status).toBe(201)
+  })
+})
+
+describe("service tokens", () => {
+  beforeEach(async () => {
+    await pool.query("INSERT INTO namespaces (name) VALUES ('g'), ('x')")
+  })
+
+  async function serviceToken(namespace = "g") {
+    const { apiTokenService } = await import("@/lib/api-tokens")
+    return (
+      await apiTokenService.createServiceToken(OWNER, "backend", namespace)
+    ).token
+  }
+
+  it("get 403 on every endpoint outside a namespace", async () => {
+    const token = await serviceToken()
+    const { GET, POST } = await import("./route")
+    const headers = {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    }
+
+    for (const response of [
+      await GET(new NextRequest("http://localhost/api/urls", { headers })),
+      await GET(new NextRequest("http://localhost/api/tags", { headers })),
+      await POST(
+        new NextRequest("http://localhost/api/urls", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ url: "https://example.com" }),
+        })
+      ),
+    ]) {
+      expect(response.status).toBe(403)
+      expect((await response.json()).error).toMatch(/namespace/)
+    }
+  })
+
+  it("read and write their own namespace only", async () => {
+    const token = await serviceToken("g")
+    const { authorizeNamespace } = await import("@/lib/api-auth")
+    const headers = { authorization: `Bearer ${token}` }
+
+    expect((await authorizeNamespace(headers, "g", "write")).ok).toBe(true)
+    expect((await authorizeNamespace(headers, "g", "read")).ok).toBe(true)
+    const other = await authorizeNamespace(headers, "x", "read")
+    expect(other).toMatchObject({ ok: false, response: { status: 403 } })
+    expect(
+      await authorizeNamespace({ authorization: "Bearer nope" }, "g", "read")
+    ).toMatchObject({ ok: false, response: { status: 401 } })
+  })
+
+  it("make their namespace read-only for personal tokens", async () => {
+    const { apiTokenService } = await import("@/lib/api-tokens")
+    const { authorizeNamespace } = await import("@/lib/api-auth")
+    const { namespaceService } = await import("@/lib/namespace-service")
+    const admin = {
+      authorization: `Bearer ${(await apiTokenService.create(OWNER, "a", "admin")).token}`,
+    }
+    const viewer = {
+      authorization: `Bearer ${(await apiTokenService.create(OWNER, "v", "viewer")).token}`,
+    }
+
+    // not managed yet: admins write, viewers read
+    expect((await authorizeNamespace(admin, "g", "write")).ok).toBe(true)
+    expect((await authorizeNamespace(viewer, "g", "read")).ok).toBe(true)
+    expect(await authorizeNamespace(viewer, "g", "write")).toMatchObject({
+      ok: false,
+      response: { status: 403 },
+    })
+
+    await serviceToken("g")
+    expect(await namespaceService.isManaged("g")).toBe(true)
+    expect(
+      (await namespaceService.listNamespaces()).map((n) => [n.name, n.managed])
+    ).toEqual([
+      ["g", true],
+      ["x", false],
+    ])
+
+    const denied = await authorizeNamespace(admin, "g", "write")
+    expect(denied).toMatchObject({ ok: false, response: { status: 403 } })
+    expect(denied.ok || denied.response.body.error).toMatch(/managed/)
+    expect((await authorizeNamespace(admin, "g", "read")).ok).toBe(true)
+    expect((await authorizeNamespace(admin, "x", "write")).ok).toBe(true)
   })
 })
 

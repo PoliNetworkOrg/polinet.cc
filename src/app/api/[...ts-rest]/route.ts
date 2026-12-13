@@ -1,53 +1,8 @@
 import { createNextHandler } from "@ts-rest/serverless/next"
-import { apiTokenService, parseBearerToken } from "@/lib/api-tokens"
-import { canRead, canWrite, isAuthEnabled, type Role } from "@/lib/auth"
+import { authorize } from "@/lib/api-auth"
+import { canRead, canWrite } from "@/lib/auth"
 import { contract } from "@/lib/contract"
 import { CodeConflictError, urlService } from "@/lib/url-service"
-
-/** Resolves the caller's role from the `Authorization` header, if any. */
-async function resolveRole(authorization?: string): Promise<Role | null> {
-  // no OIDC configured for this deployment: the whole app is unauthenticated
-  if (!isAuthEnabled()) return "admin"
-
-  const token = parseBearerToken(authorization)
-  if (!token) return null
-
-  const auth = await apiTokenService.verify(token)
-  return auth?.role ?? null
-}
-
-type AuthResult =
-  | { ok: true }
-  | { ok: false; response: { status: 401 | 403; body: { error: string } } }
-
-/** Gates a handler behind `check`, returning a 401/403 body when it fails. */
-async function authorize(
-  headers: { authorization?: string },
-  check: (role: Role | null) => boolean
-): Promise<AuthResult> {
-  const role = await resolveRole(headers.authorization)
-  if (!role) {
-    return {
-      ok: false,
-      response: {
-        status: 401,
-        body: { error: "Missing or invalid API token" },
-      },
-    }
-  }
-  if (!check(role)) {
-    return {
-      ok: false,
-      response: {
-        status: 403,
-        body: {
-          error: "This API token does not have permission for this operation",
-        },
-      },
-    }
-  }
-  return { ok: true }
-}
 
 /**
  * A code that is already taken is the caller's mistake (400); anything else

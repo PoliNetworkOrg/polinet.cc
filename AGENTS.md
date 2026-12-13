@@ -18,6 +18,7 @@ database.
 | `src/lib/url-service.ts`, `src/lib/namespace-service.ts`, `src/lib/api-tokens.ts` | All database access, one service class per concern |
 | `src/lib/codes.ts`, `src/lib/code-locks.ts` | Reserved names, code normalisation and the advisory locks every code claim takes |
 | `src/lib/auth.ts` | OIDC config, session, role mapping (`admin` writes, `viewer` reads) |
+| `src/lib/api-auth.ts` | REST API authorization: personal, session and service tokens (`authorize`, `authorizeNamespace`) |
 | `src/lib/actions.ts`, `src/lib/token-actions.ts` | Server actions used by the dashboard |
 | `src/sql/init.sql` | Database schema, applied on every start |
 | `src/env.ts` | Every environment variable, validated with `@t3-oss/env-nextjs` |
@@ -54,7 +55,9 @@ The published image (`ghcr.io/polinetworkorg/polinet.cc`) must work for any depl
 
 - Change the contract first (`src/lib/contract.ts`), then the handler, then the dashboard if it uses it. Every endpoint
   declares its success and error responses (`{ error: string }`) and a description saying which role it needs.
-- Every handler calls `authorize(headers, canRead | canWrite)` before doing anything. Server actions check the role
+- Every handler calls `authorize(headers, canRead | canWrite)`, or `authorizeNamespace(headers, namespace, "read" |
+  "write")` for namespace endpoints, before doing anything. Service tokens only pass the latter, for their own namespace;
+  personal tokens can't write into a managed namespace (one that has a service token). Server actions check the role
   themselves too: hiding a button is not authorization.
 - Responses must stay backward compatible for existing API clients: add optional fields and new endpoints rather than
   renaming or removing. A breaking change needs `!` in the commit and a note in the PR.

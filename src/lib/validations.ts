@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { NAMESPACE_NAME_PATTERN } from "./codes"
 import { ApiTokenRole } from "./schemas"
 
 export const shortCodeValidator = z
@@ -8,6 +9,13 @@ export const shortCodeValidator = z
   .regex(
     /^[a-zA-Z0-9_-]+$/,
     "Short code can only contain letters, numbers, hyphens and underscores"
+  )
+
+export const namespaceNameValidator = z
+  .string()
+  .regex(
+    NAMESPACE_NAME_PATTERN,
+    "Namespace names are 1 to 8 lower-case letters or digits"
   )
 
 /** Redirect targets must be http(s); `z.url()` also lets `javascript:` through. */
@@ -73,4 +81,13 @@ export const createApiTokenSchema = z.object({
     .min(1, "Name is required")
     .max(100, "Name must be at most 100 characters"),
   role: ApiTokenRole,
+})
+
+export const createServiceTokenSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "Name is required")
+    .max(100, "Name must be at most 100 characters"),
+  namespace: namespaceNameValidator,
 })

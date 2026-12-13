@@ -1,0 +1,235 @@
+import type { Pool } from "pg"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { newTestDb } from "@/test/pg-mem"
+
+const SCHEMA_SQL = `
+  CREATE TABLE namespaces (
+    name VARCHAR(8) PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE urls (
+    id SERIAL PRIMARY KEY,
+    is_custom BOOLEAN NOT NULL DEFAULT FALSE,
+    original_url TEXT NOT NULL,
+    short_code VARCHAR(25) NOT NULL,
+    namespace VARCHAR(8) REFERENCES namespaces(name),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    click_count INTEGER DEFAULT 0,
+    last_clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    primary_last_clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    removed_alias_click_count INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE url_aliases (
+    id SERIAL PRIMARY KEY,
+    url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
+    alias_code VARCHAR(25) NOT NULL,
+    namespace VARCHAR(8) REFERENCES namespaces(name),
+    click_count INTEGER NOT NULL DEFAULT 0,
+    last_clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  );
+
+  -- init.sql uses partial unique indexes (one for the root, one per
+  -- namespace). pg-mem answers lookups from a partial index without checking
+  -- its WHERE, hiding namespaced rows, so the tests settle for these.
+  CREATE UNIQUE INDEX idx_urls_namespace_short_code ON urls(namespace, short_code);
+  CREATE UNIQUE INDEX idx_aliases_namespace_alias_code ON url_aliases(namespace, alias_code);
+
+  CREATE TABLE url_tags (
+    url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
+    tag_name VARCHAR(50) NOT NULL,
+    PRIMARY KEY (url_id, tag_name)
+  );
+
+  CREATE TABLE api_tokens (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    token_hash CHAR(64) UNIQUE NOT NULL,
+    token_prefix VARCHAR(16) NOT NULL,
+    role VARCHAR(10),
+    kind VARCHAR(10) NOT NULL DEFAULT 'personal',
+    namespace VARCHAR(8) REFERENCES namespaces(name),
+    owner_sub VARCHAR(255) NOT NULL,
+    owner_name VARCHAR(255) NOT NULL,
+    owner_email VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    last_used_at TIMESTAMP WITH TIME ZONE
+  );
+`
+
+let pool: Pool
+
+vi.mock("./db", () => ({
+  getPool: () => pool,
+}))
+
+// who is signed in, as the server actions see it through ./auth
+const caller: {
+  authEnabled: boolean
+  role: "admin" | "viewer" | null
+  user?: { sub: string; name: string; email: string }
+} = { authEnabled: true, role: null }
+
+vi.mock("./auth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./auth")>()
+  return {
+    ...actual,
+    isAuthEnabled: () => caller.authEnabled,
+    getRole: async () => (caller.authEnabled ? caller.role : "admin"),
+    getSession: async () => ({ userInfo: caller.user }),
+  }
+})
+
+const ADA = { sub: "user-1", name: "Ada Lovelace", email: "ada@example.com" }
+const BOB = { sub: "user-2", name: "Bob", email: "bob@example.com" }
+
+function signIn(role: "admin" | "viewer" | null, user = ADA) {
+  caller.authEnabled = true
+  caller.role = role
+  caller.user = role ? user : undefined
+}
+
+function form(fields: Record<string, string>): FormData {
+  const data = new FormData()
+  for (const [key, value] of Object.entries(fields)) data.set(key, value)
+  return data
+}
+
+const EMPTY = { error: null, lastResult: null, createdToken: null }
+
+beforeEach(async () => {
+  vi.resetModules()
+  const mem = newTestDb()
+  const pg = mem.adapters.createPg()
+  pool = new pg.Pool() as unknown as Pool
+  await pool.query(SCHEMA_SQL)
+  await pool.query("INSERT INTO namespaces (name) VALUES ('g')")
+})
+
+describe("service token actions", () => {
+  it("let any admin create, list and revoke service tokens", async () => {
+    const actions = await import("./token-actions")
+    signIn("admin", ADA)
+
+    const created = await actions.createServiceToken(
+      EMPTY,
+      form({ name: "backend", namespace: "g" })
+    )
+    expect(created.error).toBeNull()
+    expect(created.createdToken?.token).toMatch(/^pns_/)
+    expect(created.createdToken).toMatchObject({
+      namespace: "g",
+      createdBy: { name: ADA.name },
+    })
+
+    // another admin sees and revokes it
+    signIn("admin", BOB)
+    const listed = await actions.listServiceTokens()
+    expect(listed.map((t) => t.name)).toEqual(["backend"])
+    expect(listed[0]).not.toHaveProperty("token")
+    expect(await actions.revokeServiceToken(listed[0].id)).toEqual({
+      error: null,
+    })
+    expect(await actions.listServiceTokens()).toEqual([])
+  })
+
+  it("refuse viewers, signed-out users and deployments without login", async () => {
+    const actions = await import("./token-actions")
+    signIn("admin")
+    const { createdToken } = await actions.createServiceToken(
+      EMPTY,
+      form({ name: "backend", namespace: "g" })
+    )
+    const id = createdToken?.id ?? 0
+
+    const refused = [
+      () => signIn("viewer"),
+      () => signIn(null),
+      () => {
+        caller.authEnabled = false
+        caller.user = undefined
+      },
+    ]
+    for (const as of refused) {
+      as()
+      expect(await actions.listServiceTokens()).toEqual([])
+      const create = await actions.createServiceToken(
+        EMPTY,
+        form({ name: "sneaky", namespace: "g" })
+      )
+      expect(create.createdToken).toBeNull()
+      expect(create.error).toMatch(/admins/)
+      expect((await actions.revokeServiceToken(id)).error).toMatch(/admins/)
+    }
+
+    signIn("admin")
+    expect((await actions.listServiceTokens()).map((t) => t.name)).toEqual([
+      "backend",
+    ])
+  })
+
+  it("need an existing namespace and a valid name", async () => {
+    const actions = await import("./token-actions")
+    signIn("admin")
+
+    const missing = await actions.createServiceToken(
+      EMPTY,
+      form({ name: "backend", namespace: "nope" })
+    )
+    expect(missing.error).toMatch(/does not exist/)
+
+    const invalid = await actions.createServiceToken(
+      EMPTY,
+      form({ name: "", namespace: "G!" })
+    )
+    expect(invalid.createdToken).toBeNull()
+    expect(invalid.lastResult?.status).toBe("error")
+    expect(await actions.listServiceTokens()).toEqual([])
+  })
+})
+
+describe("alias actions", () => {
+  async function namespacedUrl() {
+    const { urlService } = await import("./url-service")
+    return urlService.createShortUrl("https://g.org", "main", [], ["wiki"], "g")
+  }
+
+  it("refuse links of a managed namespace", async () => {
+    const actions = await import("./actions")
+    const { apiTokenService } = await import("./api-tokens")
+    const record = await namespacedUrl()
+    await apiTokenService.createServiceToken(ADA, "backend", "g")
+    signIn("admin")
+
+    for (const result of [
+      await actions.addAlias(record.id, "docs"),
+      await actions.removeAlias(record.id, "wiki"),
+      await actions.promoteAlias(record.id, "wiki"),
+    ]) {
+      expect(result.error).toMatch(/managed/)
+    }
+    const { urlService } = await import("./url-service")
+    expect((await urlService.getUrlByShortCode("MAIN", "g"))?.aliases).toEqual([
+      "WIKI",
+    ])
+  })
+
+  it("still change links of other namespaces, and any link without login", async () => {
+    const actions = await import("./actions")
+    const record = await namespacedUrl()
+    signIn("admin")
+    expect(await actions.addAlias(record.id, "docs")).toEqual({
+      error: null,
+      data: null,
+    })
+
+    const { apiTokenService } = await import("./api-tokens")
+    await apiTokenService.createServiceToken(ADA, "backend", "g")
+    caller.authEnabled = false
+    expect((await actions.removeAlias(record.id, "docs")).error).toBeNull()
+  })
+})

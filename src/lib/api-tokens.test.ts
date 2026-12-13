@@ -3,13 +3,20 @@ import { newDb } from "pg-mem"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const SCHEMA_SQL = `
+  CREATE TABLE namespaces (
+    name VARCHAR(8) PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  );
+
   CREATE TABLE api_tokens (
     id SERIAL PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
     token_hash CHAR(64) UNIQUE NOT NULL,
     token_prefix VARCHAR(16) NOT NULL,
-    role VARCHAR(10) NOT NULL,
-    is_session BOOLEAN NOT NULL DEFAULT FALSE,
+    role VARCHAR(10),
+    kind VARCHAR(10) NOT NULL DEFAULT 'personal',
+    namespace VARCHAR(8) REFERENCES namespaces(name),
     owner_sub VARCHAR(255) NOT NULL,
     owner_name VARCHAR(255) NOT NULL,
     owner_email VARCHAR(255) NOT NULL,
@@ -52,6 +59,7 @@ describe("ApiTokenService", () => {
 
     const auth = await apiTokenService.verify(token)
     expect(auth).toEqual({
+      kind: "personal",
       tokenId: record.id,
       role: "admin",
       ownerSub: OWNER.sub,
@@ -104,10 +112,13 @@ describe("ApiTokenService", () => {
     const second = await apiTokenService.mintSessionToken(OWNER, "admin")
 
     expect(await apiTokenService.verify(first)).toBeNull()
-    expect((await apiTokenService.verify(second))?.role).toBe("admin")
+    expect(await apiTokenService.verify(second)).toMatchObject({
+      kind: "session",
+      role: "admin",
+    })
 
     const { rows } = await pool.query(
-      "SELECT COUNT(*) FROM api_tokens WHERE owner_sub = $1 AND is_session = TRUE",
+      "SELECT COUNT(*) FROM api_tokens WHERE owner_sub = $1 AND kind = 'session'",
       [OWNER.sub]
     )
     expect(Number(rows[0].count)).toBe(1)
@@ -120,6 +131,98 @@ describe("ApiTokenService", () => {
     await apiTokenService.revokeSessionToken(OWNER.sub)
 
     expect(await apiTokenService.verify(token)).toBeNull()
+  })
+})
+
+describe("service tokens", () => {
+  beforeEach(async () => {
+    await pool.query("INSERT INTO namespaces (name) VALUES ('g'), ('x')")
+  })
+
+  it("verifies to its namespace, with a recognisable prefix", async () => {
+    const { apiTokenService } = await import("./api-tokens")
+    const { token, record } = await apiTokenService.createServiceToken(
+      OWNER,
+      "backend",
+      "g"
+    )
+
+    expect(token).toMatch(/^pns_/)
+    expect(record).toMatchObject({
+      name: "backend",
+      namespace: "g",
+      tokenPrefix: token.slice(0, 10),
+      createdBy: { name: OWNER.name, email: OWNER.email },
+      lastUsedAt: null,
+    })
+    expect(await apiTokenService.verify(token)).toEqual({
+      kind: "service",
+      tokenId: record.id,
+      namespace: "g",
+    })
+  })
+
+  it("needs an existing namespace", async () => {
+    const { apiTokenService } = await import("./api-tokens")
+    await expect(
+      apiTokenService.createServiceToken(OWNER, "backend", "nope")
+    ).rejects.toThrow()
+  })
+
+  it("is listed and revocable by any admin, never as a personal token", async () => {
+    const { apiTokenService } = await import("./api-tokens")
+    const { record } = await apiTokenService.createServiceToken(
+      OWNER,
+      "backend",
+      "g"
+    )
+    await apiTokenService.createServiceToken(OTHER_OWNER, "other", "x")
+    await apiTokenService.create(OWNER, "personal", "admin")
+
+    expect(
+      (await apiTokenService.listServiceTokens()).map((t) => t.name)
+    ).toEqual(["backend", "other"])
+    expect((await apiTokenService.list(OWNER.sub)).map((t) => t.name)).toEqual([
+      "personal",
+    ])
+    expect(await apiTokenService.revoke(record.id, OWNER.sub)).toBe(false)
+
+    expect(await apiTokenService.revokeServiceToken(record.id)).toBe(true)
+    expect(await apiTokenService.revokeServiceToken(record.id)).toBe(false)
+    expect(
+      (await apiTokenService.listServiceTokens()).map((t) => t.name)
+    ).toEqual(["other"])
+  })
+
+  it("survives its creator losing their role or their access", async () => {
+    const { apiTokenService } = await import("./api-tokens")
+    const service = await apiTokenService.createServiceToken(
+      OWNER,
+      "backend",
+      "g"
+    )
+    const personal = await apiTokenService.create(OWNER, "mine", "admin")
+
+    await apiTokenService.downgradeTokensForViewer(OWNER.sub)
+    expect((await apiTokenService.verify(personal.token))?.kind).toBe(
+      "personal"
+    )
+    expect(await apiTokenService.verify(personal.token)).toMatchObject({
+      role: "viewer",
+    })
+
+    await apiTokenService.revokeTokensForUser(OWNER.sub)
+    expect(await apiTokenService.verify(personal.token)).toBeNull()
+    expect(await apiTokenService.verify(service.token)).toMatchObject({
+      kind: "service",
+      namespace: "g",
+    })
+    // no role to downgrade, nor to grant anything to code that ignores kind
+    const { rows } = await pool.query(
+      "SELECT role FROM api_tokens WHERE id = $1",
+      [service.record.id]
+    )
+    expect(rows[0].role).toBeNull()
   })
 })
 
