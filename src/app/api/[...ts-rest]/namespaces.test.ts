@@ -51,14 +51,18 @@ const SCHEMA_SQL = `
     name VARCHAR(100) NOT NULL,
     token_hash CHAR(64) UNIQUE NOT NULL,
     token_prefix VARCHAR(16) NOT NULL,
-    role VARCHAR(10),
-    kind VARCHAR(10) NOT NULL DEFAULT 'personal',
+    -- as init.sql, but pg-mem fails a CHECK that evaluates to NULL where
+    -- Postgres passes it: hence the explicit NULL for service tokens
+    role VARCHAR(10) CHECK (role IS NULL OR role IN ('admin', 'viewer')),
+    kind VARCHAR(10) NOT NULL DEFAULT 'personal' CHECK (kind IN ('personal', 'session', 'service')),
     namespace VARCHAR(8) REFERENCES namespaces(name),
     owner_sub VARCHAR(255) NOT NULL,
     owner_name VARCHAR(255) NOT NULL,
     owner_email VARCHAR(255) NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    last_used_at TIMESTAMP WITH TIME ZONE
+    last_used_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT api_tokens_service_namespace CHECK ((kind = 'service') = (namespace IS NOT NULL)),
+    CONSTRAINT api_tokens_service_role CHECK ((kind = 'service') = (role IS NULL))
   );
 `
 
@@ -529,7 +533,7 @@ describe("/namespaces/:namespace/sync", () => {
     expect(await codes("g")).toEqual(before)
   })
 
-  it("accepts 5000 entries and rejects more with 413", async () => {
+  it("accepts 5000 entries and rejects more before checking them", async () => {
     const service = await serviceToken("g")
     const urls = Array.from({ length: 5001 }, (_, i) => ({
       shortCode: `C${i}`,
@@ -537,8 +541,18 @@ describe("/namespaces/:namespace/sync", () => {
     }))
 
     const tooMany = await call("POST", "/namespaces/g/sync", service, { urls })
-    expect(tooMany.status).toBe(413)
+    expect(tooMany.status).toBe(400)
     expect(await codes("g")).toEqual([])
+
+    // one issue for the list, none per entry
+    const invalid = await call("POST", "/namespaces/g/sync", service, {
+      urls: Array.from({ length: 100_000 }, () => ({})),
+    })
+    expect(invalid.status).toBe(400)
+    const issues: { path: (string | number)[]; code: string }[] = (
+      await invalid.json()
+    ).bodyErrors.issues
+    expect(issues).toMatchObject([{ path: ["urls"], code: "too_big" }])
 
     const fits = await call("POST", "/namespaces/g/sync", service, {
       urls: urls.slice(0, 5000),
@@ -670,15 +684,40 @@ describe("request bodies", () => {
       expect(response.status).toBe(401)
     }
 
+    // a body that counts its reads, invalid JSON so a read can't go unnoticed
     const route = await import("./route")
-    const invalid = await route.POST(
-      new NextRequest("http://localhost/api/namespaces/g/sync", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{not json",
-      })
-    )
-    expect(invalid.status).toBe(401)
+    const post = async (token?: string) => {
+      let reads = 0
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            reads++
+            controller.enqueue(new TextEncoder().encode("{not json"))
+            controller.close()
+          },
+        },
+        { highWaterMark: 0 }
+      )
+      const response = await route.POST(
+        new NextRequest("http://localhost/api/namespaces/g/sync", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(token && { authorization: `Bearer ${token}` }),
+          },
+          body,
+          // required for a stream body, missing from Next's RequestInit type
+          duplex: "half",
+        } as ConstructorParameters<typeof NextRequest>[1])
+      )
+      return { status: response.status, reads }
+    }
+
+    expect(await post()).toEqual({ status: 401, reads: 0 })
+    expect(await post("pn_not-a-token")).toEqual({ status: 401, reads: 0 })
+    const valid = await post(await serviceToken("g"))
+    expect(valid.status).toBe(400)
+    expect(valid.reads).toBeGreaterThan(0)
   })
 
   it("are still parsed and validated within the limit", async () => {

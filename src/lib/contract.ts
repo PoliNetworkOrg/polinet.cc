@@ -271,7 +271,7 @@ export const contract = c.router(
         413: APIError,
       },
       summary: "Bring a namespace in line with a list of URLs",
-      description: `${NAMESPACE_WRITE_DESCRIPTION} Upserts every entry in one transaction and, with \`prune\`, deletes every other URL of the namespace. All or nothing. At most ${MAX_SYNC_ENTRIES} entries (413 beyond).`,
+      description: `${NAMESPACE_WRITE_DESCRIPTION} Upserts every entry in one transaction and, with \`prune\`, deletes every other URL of the namespace. All or nothing. At most ${MAX_SYNC_ENTRIES} entries (400 beyond), and 413 for a body over 8 MiB.`,
     },
   },
   {

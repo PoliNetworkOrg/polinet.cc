@@ -14,7 +14,6 @@ import {
   NamespaceNotFoundError,
   urlService,
 } from "@/lib/url-service"
-import { MAX_SYNC_ENTRIES } from "@/lib/validations"
 
 /**
  * A code that is already taken is the caller's mistake (400); anything else
@@ -357,14 +356,6 @@ const handler = createNextHandler(
       const auth = await authorizeNamespace(headers, params.namespace, "write")
       if (!auth.ok) return auth.response
 
-      if (body.urls.length > MAX_SYNC_ENTRIES) {
-        return {
-          status: 413,
-          body: {
-            error: `At most ${MAX_SYNC_ENTRIES} URLs per sync, got ${body.urls.length}`,
-          },
-        }
-      }
       try {
         const result = await urlService.syncNamespace(
           params.namespace,

@@ -50,14 +50,18 @@ const SCHEMA_SQL = `
     name VARCHAR(100) NOT NULL,
     token_hash CHAR(64) UNIQUE NOT NULL,
     token_prefix VARCHAR(16) NOT NULL,
-    role VARCHAR(10),
-    kind VARCHAR(10) NOT NULL DEFAULT 'personal',
+    -- as init.sql, but pg-mem fails a CHECK that evaluates to NULL where
+    -- Postgres passes it: hence the explicit NULL for service tokens
+    role VARCHAR(10) CHECK (role IS NULL OR role IN ('admin', 'viewer')),
+    kind VARCHAR(10) NOT NULL DEFAULT 'personal' CHECK (kind IN ('personal', 'session', 'service')),
     namespace VARCHAR(8) REFERENCES namespaces(name),
     owner_sub VARCHAR(255) NOT NULL,
     owner_name VARCHAR(255) NOT NULL,
     owner_email VARCHAR(255) NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    last_used_at TIMESTAMP WITH TIME ZONE
+    last_used_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT api_tokens_service_namespace CHECK ((kind = 'service') = (namespace IS NOT NULL)),
+    CONSTRAINT api_tokens_service_role CHECK ((kind = 'service') = (role IS NULL))
   );
 `
 
@@ -738,6 +742,33 @@ describe("namespaces", () => {
     expect(await service.deleteUrl("def")).toBe(false)
     expect(await service.deleteUrl("def", "g")).toBe(true)
     expect(await service.getUrlByShortCode("ABC")).not.toBeNull()
+  })
+
+  it("deletes a namespaced URL under the namespace lock, as a sync writes", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+    await service.createShortUrl("https://g.org", "abc", [], [], "g")
+
+    const statements: string[] = []
+    const connect = pool.connect.bind(pool)
+    vi.spyOn(pool, "connect").mockImplementation((async () => {
+      const client = await connect()
+      const query = client.query.bind(client) as (...args: unknown[]) => unknown
+      client.query = ((sql: string, ...rest: unknown[]) => {
+        statements.push(sql.trim().split(/\s+/).slice(0, 2).join(" "))
+        return query(sql, ...rest)
+      }) as typeof client.query
+      return client
+    }) as never)
+
+    expect(await service.deleteUrl("abc", "g")).toBe(true)
+    expect(statements).toEqual([
+      "BEGIN",
+      "SELECT pg_advisory_xact_lock($1,",
+      "DELETE FROM",
+      "COMMIT",
+    ])
+    expect(await service.getUrlByShortCode("abc", "g")).toBeNull()
   })
 
   it("rejects a URL in a namespace that does not exist", async () => {

@@ -131,6 +131,9 @@ export const syncNamespaceSchema = z.object({
         shortCode: shortCodeValidator,
       })
     )
+    // checked before the entries: a long list of invalid entries would
+    // otherwise cost an issue per field before anything rejects it
+    .max(MAX_SYNC_ENTRIES)
     .describe(
       `Every link the namespace should contain, at most ${MAX_SYNC_ENTRIES}. Codes are case-insensitive and must be unique.`
     ),

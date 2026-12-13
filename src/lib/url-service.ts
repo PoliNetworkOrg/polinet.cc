@@ -483,12 +483,29 @@ export class UrlService {
     shortCode: string,
     namespace: string | null = null
   ): Promise<boolean> {
-    const result = await this.pool.query(
-      `DELETE FROM urls
-       WHERE short_code = $1 AND ${sameNamespace("namespace", "$2")}`,
-      [normalizeCode(shortCode, namespace), namespace]
-    )
-    return (result.rowCount ?? 0) > 0
+    const sql = `DELETE FROM urls
+       WHERE short_code = $1 AND ${sameNamespace("namespace", "$2")}`
+    const params = [normalizeCode(shortCode, namespace), namespace]
+    if (namespace === null) {
+      const result = await this.pool.query(sql, params)
+      return (result.rowCount ?? 0) > 0
+    }
+
+    // a sync reads the namespace's rows without locking them, then writes
+    // their tags: a delete landing in between would fail the whole sync
+    const client = await this.pool.connect()
+    try {
+      await client.query("BEGIN")
+      await lockNamespace(client, namespace)
+      const result = await client.query(sql, params)
+      await client.query("COMMIT")
+      return (result.rowCount ?? 0) > 0
+    } catch (error) {
+      await client.query("ROLLBACK")
+      throw error
+    } finally {
+      client.release()
+    }
   }
 
   /**
