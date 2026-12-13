@@ -133,6 +133,8 @@ export function useNamespaces(apiToken?: string) {
 
   return {
     namespaces: query.data,
+    error: query.error,
+    isFetching: query.isFetching,
     refetch: query.refetch,
   }
 }

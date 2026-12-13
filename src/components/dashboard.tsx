@@ -92,7 +92,12 @@ export function Dashboard({
   const domain = useDomain()
   const queryClient = useQueryClient()
   const searchParams = useSearchParams()
-  const { namespaces, refetch: refetchNamespaces } = useNamespaces(apiToken)
+  const {
+    namespaces,
+    error: namespacesError,
+    isFetching: namespacesFetching,
+    refetch: refetchNamespaces,
+  } = useNamespaces(apiToken)
   const requested = searchParams.get(NAMESPACE_PARAM)
   const current = namespaces?.find((ns) => ns.name === requested) ?? null
   // a namespace in the URL is trusted until the list says it doesn't exist
@@ -194,6 +199,15 @@ export function Dashboard({
     setQueryParams((prev) => ({ ...prev, limit, page: 1 }))
   }
 
+  const invalidateNamespaceLinks = (namespace: string | null) => {
+    void queryClient.invalidateQueries({
+      queryKey: namespaceQueryKey("urls", namespace, apiToken),
+    })
+    void queryClient.invalidateQueries({
+      queryKey: namespaceQueryKey("tags", namespace, apiToken),
+    })
+  }
+
   const handleDelete = async (url: UrlRecord) => {
     if (!confirm("Are you sure you want to delete this URL?")) return
 
@@ -204,8 +218,7 @@ export function Dashboard({
         return
       }
       toast.success("URL deleted successfully")
-      refetch()
-      refetchTags()
+      invalidateNamespaceLinks(url.namespace)
     } catch (error) {
       console.error("Error deleting URL:", error)
       toast.error("Failed to delete URL")
@@ -297,6 +310,19 @@ export function Dashboard({
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {namespacesError && (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-muted/50 p-3 text-sm">
+              <p role="alert">Could not load namespaces.</p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={namespacesFetching}
+                onClick={() => void refetchNamespaces()}
+              >
+                Retry
+              </Button>
+            </div>
+          )}
           {managed && (
             <div className="flex items-start gap-2 rounded-md border border-border bg-muted/50 p-3 text-sm text-muted-foreground">
               <Lock className="h-4 w-4 shrink-0 mt-0.5" />
@@ -535,12 +561,7 @@ export function Dashboard({
             )}
             defaultNamespace={canEdit ? namespace : null}
             onSuccess={(createdNamespace) => {
-              void queryClient.invalidateQueries({
-                queryKey: namespaceQueryKey("urls", createdNamespace, apiToken),
-              })
-              void queryClient.invalidateQueries({
-                queryKey: namespaceQueryKey("tags", createdNamespace, apiToken),
-              })
+              invalidateNamespaceLinks(createdNamespace)
               setCreateDialogOpen(false)
             }}
           />
