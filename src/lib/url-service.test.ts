@@ -654,6 +654,18 @@ describe("namespaces", () => {
     expect(await service.resolveClickTarget("ABC01", "x")).toBeNull()
   })
 
+  it("adds an alias given twice in different cases once", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+    await service.createShortUrl("https://g.org", "abc", [], [], "g")
+
+    const updated = await service.updateUrl("abc", "https://g.org", [], {
+      addAliases: ["docs", "DOCS", "docs"],
+      namespace: "g",
+    })
+    expect(updated?.aliases).toEqual(["DOCS"])
+  })
+
   it("keeps root codes case-sensitive", async () => {
     const { UrlService } = await import("./url-service")
     const service = new UrlService()
