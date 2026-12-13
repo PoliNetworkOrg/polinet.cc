@@ -4,15 +4,16 @@ import { isHttpUrl } from "@/lib/validations"
 
 interface Props {
   params: Promise<{
-    shortCode: string
+    // a root short code; `[slug]/[code]` reads it as a namespace instead
+    slug: string
   }>
 }
 
 export default async function RedirectPage({ params }: Props) {
-  const { shortCode } = await params
+  const { slug } = await params
 
   // matches the primary code or an alias
-  const target = await urlService.resolveClickTarget(shortCode)
+  const target = await urlService.resolveClickTarget(slug)
   if (!target || !isHttpUrl(target.originalUrl)) {
     notFound()
   }

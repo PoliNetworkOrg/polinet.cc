@@ -8,7 +8,7 @@ export default defineConfig({
   test: {
     environment: "node",
     // Skip @t3-oss/env validation so importing modules doesn't require real
-    // secrets/DB config, and so db.ts skips its startup migration side effect.
+    // secrets/DB config.
     env: { SKIP_ENV_VALIDATION: "true" },
   },
 })

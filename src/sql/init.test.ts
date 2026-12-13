@@ -18,10 +18,35 @@ const PREVIOUS_URLS_SQL = `
   );
 `
 
+// urls and url_aliases as created by init.sql before namespaces
+const PRE_NAMESPACE_SQL = `
+  CREATE TABLE urls (
+    id SERIAL PRIMARY KEY,
+    is_custom BOOLEAN NOT NULL DEFAULT FALSE,
+    original_url TEXT NOT NULL,
+    short_code VARCHAR(25) UNIQUE NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    click_count INTEGER DEFAULT 0,
+    last_clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    primary_last_clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    removed_alias_click_count INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE url_aliases (
+    id SERIAL PRIMARY KEY,
+    url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
+    alias_code VARCHAR(25) UNIQUE NOT NULL,
+    click_count INTEGER NOT NULL DEFAULT 0,
+    last_clicked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  );
+`
+
 /**
  * Runs init.sql on pg-mem, which has no PL/pgSQL: DO blocks are run here
  * instead, supporting the only shape init.sql uses,
- * `IF NOT EXISTS (<query>) THEN <statement>; END IF;`. Returns the guarded
+ * `IF [NOT] EXISTS (<query>) THEN <statements> END IF;`. Returns the guarded
  * statements that ran.
  */
 function runInitSql(db: IMemoryDb, sql: string): string[] {
@@ -29,14 +54,18 @@ function runInitSql(db: IMemoryDb, sql: string): string[] {
   const parts = sql.split(/DO \$\$([\s\S]*?)\$\$;/)
   parts.forEach((part, i) => {
     if (i % 2 === 0) {
-      if (part.trim()) db.public.none(part)
+      // pg-mem can't parse a chunk made of comments only
+      if (part.replace(/^\s*--.*$/gm, "").trim()) db.public.none(part)
       return
     }
     const guards = part.matchAll(
-      /IF NOT EXISTS \(([\s\S]*?)\)\s+THEN([\s\S]*?)END IF;/g
+      /IF (NOT )?EXISTS \(([\s\S]*?)\)\s+THEN([\s\S]*?)END IF;/g
     )
-    for (const [, condition, statement] of guards) {
-      if (db.public.many(condition).length === 0) {
+    for (const [, not, condition, statement] of guards) {
+      // assertions on the system catalogs, which pg-mem leaves empty: they
+      // are checked against a real Postgres instead
+      if (statement.trim().startsWith("RAISE")) continue
+      if ((db.public.many(condition).length === 0) === Boolean(not)) {
         db.public.none(statement)
         ran.push(statement.trim())
       }
@@ -55,7 +84,9 @@ describe("init.sql", () => {
       "INSERT INTO urls (original_url, short_code, click_count) VALUES ('https://example.com', 'abc', 7)"
     )
 
-    expect(runInitSql(db, INIT_SQL)).toHaveLength(3)
+    // the three click columns, then the namespace migration of urls
+    // (url_aliases is created with its namespace column)
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(4)
     // runs on every start: idempotent, and without ALTER TABLE (and its
     // exclusive lock) once the columns exist
     expect(runInitSql(db, INIT_SQL)).toEqual([])
@@ -72,5 +103,73 @@ describe("init.sql", () => {
     expect(
       db.public.many("SELECT alias_code, click_count FROM url_aliases")
     ).toEqual([{ alias_code: "wiki", click_count: 0 }])
+  })
+
+  it("upgrades a database created before namespaces, keeping its rows", () => {
+    const db = newDb({ noAstCoverageCheck: true })
+    db.public.none(PRE_NAMESPACE_SQL)
+    db.public.none(`
+      INSERT INTO urls (original_url, short_code, click_count)
+      VALUES ('https://example.com', 'abc', 7);
+      INSERT INTO url_aliases (url_id, alias_code) SELECT id, 'wiki' FROM urls;
+    `)
+
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(2)
+    expect(runInitSql(db, INIT_SQL)).toEqual([])
+
+    expect(
+      db.public.many("SELECT short_code, namespace, click_count FROM urls")
+    ).toEqual([{ short_code: "abc", namespace: null, click_count: 7 }])
+    expect(
+      db.public.many("SELECT alias_code, namespace FROM url_aliases")
+    ).toEqual([{ alias_code: "wiki", namespace: null }])
+
+    // the global UNIQUE constraints are gone: the same codes fit in a
+    // namespace, and stay unique within the root and the namespace
+    db.public.none(`
+      INSERT INTO namespaces (name) VALUES ('g');
+      INSERT INTO urls (original_url, short_code, namespace)
+      VALUES ('https://example.org', 'abc', 'g');
+      INSERT INTO url_aliases (url_id, alias_code, namespace)
+      SELECT id, 'wiki', 'g' FROM urls WHERE namespace = 'g';
+    `)
+    expect(() =>
+      db.public.none(
+        "INSERT INTO urls (original_url, short_code) VALUES ('https://x.org', 'abc')"
+      )
+    ).toThrow()
+    expect(() =>
+      db.public.none(
+        "INSERT INTO urls (original_url, short_code, namespace) VALUES ('https://x.org', 'abc', 'g')"
+      )
+    ).toThrow()
+    expect(() =>
+      db.public.none(
+        "INSERT INTO url_aliases (url_id, alias_code) SELECT id, 'wiki' FROM urls WHERE namespace IS NULL"
+      )
+    ).toThrow()
+    expect(() =>
+      db.public.none(
+        "INSERT INTO urls (original_url, short_code, namespace) VALUES ('https://x.org', 'new', 'nope')"
+      )
+    ).toThrow()
+  })
+
+  it("creates a fresh database and leaves it alone afterwards", () => {
+    const db = newDb({ noAstCoverageCheck: true })
+    // only the click columns, which the urls CREATE TABLE still leaves out
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(3)
+    expect(runInitSql(db, INIT_SQL)).toEqual([])
+    db.public.none(`
+      INSERT INTO namespaces (name) VALUES ('g');
+      INSERT INTO urls (original_url, short_code) VALUES ('https://a.org', 'abc');
+      INSERT INTO urls (original_url, short_code, namespace)
+      VALUES ('https://b.org', 'abc', 'g');
+    `)
+    expect(() =>
+      db.public.none(
+        "INSERT INTO urls (original_url, short_code) VALUES ('https://x.org', 'abc')"
+      )
+    ).toThrow()
   })
 })
