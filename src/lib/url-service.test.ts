@@ -744,10 +744,16 @@ describe("namespaces", () => {
     expect(await service.getUrlByShortCode("ABC")).not.toBeNull()
   })
 
-  it("deletes a namespaced URL under the namespace lock, as a sync writes", async () => {
+  it("takes the sync namespace lock before row or code locks for namespaced writes", async () => {
     const { UrlService } = await import("./url-service")
     const service = new UrlService()
-    await service.createShortUrl("https://g.org", "abc", [], [], "g")
+    const url = await service.createShortUrl(
+      "https://g.org",
+      "abc",
+      [],
+      ["wiki"],
+      "g"
+    )
 
     const statements: string[] = []
     const connect = pool.connect.bind(pool)
@@ -755,20 +761,45 @@ describe("namespaces", () => {
       const client = await connect()
       const query = client.query.bind(client) as (...args: unknown[]) => unknown
       client.query = ((sql: string, ...rest: unknown[]) => {
-        statements.push(sql.trim().split(/\s+/).slice(0, 2).join(" "))
+        statements.push(sql.trim())
         return query(sql, ...rest)
       }) as typeof client.query
       return client
     }) as never)
 
-    expect(await service.deleteUrl("abc", "g")).toBe(true)
-    expect(statements).toEqual([
-      "BEGIN",
-      "SELECT pg_advisory_xact_lock($1,",
-      "DELETE FROM",
-      "COMMIT",
-    ])
-    expect(await service.getUrlByShortCode("abc", "g")).toBeNull()
+    const writes = {
+      create: () =>
+        service.createShortUrl("https://g.org/new", "other", [], [], "g"),
+      edit: () =>
+        service.updateUrl("abc", "https://g.org/edit", [], {
+          namespace: "g",
+          newShortCode: "edited",
+        }),
+      rename: () => service.renameShortCode("edited", "renamed", "g"),
+      addAlias: () => service.addAlias(url.id, "docs"),
+      removeAlias: () => service.removeAlias(url.id, "docs"),
+      promoteAlias: () => service.promoteAlias(url.id, "wiki"),
+      delete: () => service.deleteUrl("wiki", "g"),
+    }
+
+    for (const [name, write] of Object.entries(writes)) {
+      statements.length = 0
+      expect(await write(), name).toBeTruthy()
+      const namespaceLock = statements.indexOf(
+        "SELECT pg_advisory_xact_lock($1, $2)"
+      )
+      const firstLockOrWrite = statements.findIndex(
+        (sql) =>
+          sql.includes("FOR UPDATE") ||
+          sql.startsWith("SELECT pg_advisory_xact_lock($1, v.k)") ||
+          /^(INSERT|UPDATE|DELETE)\b/.test(sql)
+      )
+      expect(statements.at(0), name).toBe("BEGIN")
+      expect(namespaceLock, name).toBeGreaterThan(0)
+      expect(firstLockOrWrite, name).toBeGreaterThan(namespaceLock)
+      expect(statements.at(-1), name).toBe("COMMIT")
+    }
+    expect(await service.getUrlByShortCode("wiki", "g")).toBeNull()
   })
 
   it("rejects a URL in a namespace that does not exist", async () => {

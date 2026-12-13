@@ -35,8 +35,13 @@ export const copyToClipboard = async (text: string) => {
   }
 }
 
+/** Where a code is served: `/<code>` at the root, `/<namespace>/<code>` in a namespace. */
+export function shortPath(namespace: string | null, code: string): string {
+  return namespace ? `/${namespace}/${code}` : `/${code}`
+}
+
 export function makeShortUrl(domain: string, url: UrlRecord): string {
-  return `https://${domain}/${url.short_code}`
+  return `https://${domain}${shortPath(url.namespace, url.short_code)}`
 }
 
 export function relativeTime(date: Date | null | undefined): string {

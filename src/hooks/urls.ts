@@ -1,6 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { PaginatedUrlsResponse, type UrlsQueryParams } from "@/lib/schemas"
+import { z } from "zod"
+import {
+  NamespaceRecord,
+  PaginatedUrlsResponse,
+  type UrlsQueryParams,
+} from "@/lib/schemas"
 
 /**
  * The REST API is authenticated via `Authorization: Bearer <token>`. The
@@ -12,7 +17,24 @@ function authHeaders(apiToken?: string): HeadersInit | undefined {
   return apiToken ? { Authorization: `Bearer ${apiToken}` } : undefined
 }
 
-async function fetchUrls(params: UrlsQueryParams, apiToken?: string) {
+/** The API prefix of a namespace's endpoints, or "" for the root's. */
+function namespacePrefix(namespace: string | null): string {
+  return namespace ? `/namespaces/${encodeURIComponent(namespace)}` : ""
+}
+
+export function namespaceQueryKey(
+  resource: "urls" | "tags",
+  namespace: string | null,
+  apiToken?: string
+) {
+  return [resource, apiToken, namespace ?? ""] as const
+}
+
+async function fetchUrls(
+  params: UrlsQueryParams,
+  namespace: string | null,
+  apiToken?: string
+) {
   const queryParams = new URLSearchParams()
 
   if (params.page) queryParams.set("page", params.page.toString())
@@ -23,7 +45,8 @@ async function fetchUrls(params: UrlsQueryParams, apiToken?: string) {
   if (params.customOnly) queryParams.set("customOnly", "true")
   if (params.tag) queryParams.set("tag", params.tag)
 
-  const response = await fetch(`/api/urls?${queryParams.toString()}`, {
+  const path = `/api${namespacePrefix(namespace)}/urls`
+  const response = await fetch(`${path}?${queryParams.toString()}`, {
     headers: authHeaders(apiToken),
   })
 
@@ -34,20 +57,20 @@ async function fetchUrls(params: UrlsQueryParams, apiToken?: string) {
   return PaginatedUrlsResponse.parse(await response.json())
 }
 
-export function useUrls(params: UrlsQueryParams = {}, apiToken?: string) {
+/** The URLs of `namespace` (null: the root). */
+export function useUrls(
+  params: UrlsQueryParams = {},
+  namespace: string | null = null,
+  apiToken?: string
+) {
   const keys = Object.values(params).map((value) => value ?? "")
   const query = useQuery({
-    queryKey: ["urls", apiToken, ...keys],
+    queryKey: [...namespaceQueryKey("urls", namespace, apiToken), ...keys],
     queryFn: () =>
-      fetchUrls(params, apiToken)
-        .then((d) => {
-          console.log(d)
-          return d
-        })
-        .catch((error) => {
-          console.error("Error fetching URLs:", error)
-          throw error
-        }),
+      fetchUrls(params, namespace, apiToken).catch((error) => {
+        console.error("Error fetching URLs:", error)
+        throw error
+      }),
     staleTime: 1000 * 60, // 1 minute
   })
 
@@ -64,23 +87,57 @@ export function useUrls(params: UrlsQueryParams = {}, apiToken?: string) {
   }
 }
 
-async function fetchAllTags(apiToken?: string): Promise<string[]> {
-  const response = await fetch("/api/tags", { headers: authHeaders(apiToken) })
+async function fetchAllTags(
+  namespace: string | null,
+  apiToken?: string
+): Promise<string[]> {
+  const path = namespace
+    ? `/api${namespacePrefix(namespace)}/tags`
+    : "/api/tags/root"
+  const response = await fetch(path, {
+    headers: authHeaders(apiToken),
+  })
   if (!response.ok) {
     throw new Error("Failed to fetch tags")
   }
   return response.json()
 }
 
-export function useAllTags(apiToken?: string) {
+/** The tags in use in `namespace` (null: the root). */
+export function useAllTags(namespace: string | null, apiToken?: string) {
   const query = useQuery({
-    queryKey: ["tags", apiToken],
-    queryFn: () => fetchAllTags(apiToken),
+    queryKey: namespaceQueryKey("tags", namespace, apiToken),
+    queryFn: () => fetchAllTags(namespace, apiToken),
     staleTime: 1000 * 60,
   })
 
   return {
     tags: query.data ?? [],
+    refetch: query.refetch,
+  }
+}
+
+async function fetchNamespaces(apiToken?: string): Promise<NamespaceRecord[]> {
+  const response = await fetch("/api/namespaces", {
+    headers: authHeaders(apiToken),
+  })
+  if (!response.ok) {
+    throw new Error("Failed to fetch namespaces")
+  }
+  return z.array(NamespaceRecord).parse(await response.json())
+}
+
+export function useNamespaces(apiToken?: string) {
+  const query = useQuery({
+    queryKey: ["namespaces", apiToken],
+    queryFn: () => fetchNamespaces(apiToken),
+    staleTime: 1000 * 60,
+  })
+
+  return {
+    namespaces: query.data,
+    error: query.error,
+    isFetching: query.isFetching,
     refetch: query.refetch,
   }
 }

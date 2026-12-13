@@ -158,6 +158,16 @@ export const contract = c.router(
         200: z.array(z.string()),
       },
       summary: "Get all distinct tags in use",
+      description: `${READ_DESCRIPTION} Includes root and namespaced URLs.`,
+    },
+    getRootTags: {
+      method: "GET",
+      path: "/tags/root",
+      responses: {
+        200: z.array(z.string()),
+        403: APIError,
+      },
+      summary: "Get all distinct tags in use by root URLs",
       description: READ_DESCRIPTION,
     },
     addTag: {
@@ -216,6 +226,18 @@ export const contract = c.router(
         404: APIError,
       },
       summary: "Get the URLs of a namespace with pagination and filters",
+      description: NAMESPACE_READ_DESCRIPTION,
+    },
+    getNamespacedTags: {
+      method: "GET",
+      path: "/namespaces/:namespace/tags",
+      pathParams: namespacePathParams,
+      responses: {
+        200: z.array(z.string()),
+        403: APIError,
+        404: APIError,
+      },
+      summary: "Get all distinct tags in use in a namespace",
       description: NAMESPACE_READ_DESCRIPTION,
     },
     getNamespacedUrl: {

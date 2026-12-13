@@ -65,8 +65,9 @@ export type ClickTarget = {
 }
 
 /*
- * Lock order, to keep concurrent writers from deadlocking: the urls row
- * (FOR UPDATE) first, then code locks (sorted), then url_aliases rows.
+ * Lock order, to keep concurrent writers from deadlocking: the namespace lock
+ * when applicable, then the urls row (FOR UPDATE), then code locks (sorted),
+ * then url_aliases rows.
  *
  * Every method takes an optional namespace, null being the root. Codes are
  * unique per namespace, and an alias lives in its URL's namespace.
@@ -93,6 +94,7 @@ export class UrlService {
 
       if (namespace !== null) {
         await this.assertNamespaceExists(client, namespace)
+        await lockNamespace(client, namespace)
       }
       await lockCodes(client, namespace, [shortCode, ...aliasCodes])
       // also for a random code: urls.short_code is UNIQUE, but nothing in the
@@ -294,6 +296,7 @@ export class UrlService {
 
     try {
       await client.query("BEGIN")
+      if (namespace !== null) await lockNamespace(client, namespace)
 
       const lockedUrl = await client.query(
         `SELECT id FROM urls
@@ -368,6 +371,7 @@ export class UrlService {
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
+      if (namespace !== null) await lockNamespace(client, namespace)
       const locked = await client.query(
         `SELECT id FROM urls
          WHERE short_code = $1 AND ${sameNamespace("namespace", "$2")}
@@ -762,12 +766,22 @@ export class UrlService {
   }
 
   /** The URL's namespace (null at the root), or undefined if it's missing. */
-  async getUrlNamespace(urlId: number): Promise<string | null | undefined> {
-    const result = await this.pool.query(
+  async getUrlNamespace(
+    urlId: number,
+    client: QueryClient = this.pool
+  ): Promise<string | null | undefined> {
+    const result = await client.query(
       "SELECT namespace FROM urls WHERE id = $1",
       [urlId]
     )
     return result.rows[0] ? (result.rows[0].namespace ?? null) : undefined
+  }
+
+  private async lockUrlNamespace(client: QueryClient, urlId: number) {
+    // Namespace membership is immutable. Look it up before locking the row
+    // so a bulk sync can finish without waiting on this transaction.
+    const namespace = await this.getUrlNamespace(urlId, client)
+    if (namespace) await lockNamespace(client, namespace)
   }
 
   /** Resolves `code` and records a click on it, if it exists. */
@@ -850,8 +864,8 @@ export class UrlService {
   }
 
   /**
-   * Runs `fn` in a transaction holding the URL's row lock, with the URL's
-   * namespace; false if the URL is missing.
+   * Runs `fn` under the namespace and URL row locks. Returns false if the URL
+   * is missing.
    */
   private async inUrlTransaction(
     urlId: number,
@@ -860,6 +874,7 @@ export class UrlService {
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
+      await this.lockUrlNamespace(client, urlId)
       const locked = await client.query(
         "SELECT namespace FROM urls WHERE id = $1 FOR UPDATE",
         [urlId]
@@ -943,6 +958,7 @@ export class UrlService {
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
+      await this.lockUrlNamespace(client, urlId)
 
       const urlRes = await client.query(
         `SELECT short_code, namespace, click_count, primary_last_clicked_at,
@@ -1117,12 +1133,21 @@ export class UrlService {
     }))
   }
 
-  /** Returns all distinct tag names in use, sorted */
-  async getAllTags(): Promise<string[]> {
-    const result = await this.pool.query(
-      "SELECT DISTINCT tag_name FROM url_tags ORDER BY tag_name"
-    )
-    return result.rows.map((r: { tag_name: string }) => r.tag_name)
+  /** Distinct tags in use, sorted. Omit the namespace for all URLs. */
+  async getAllTags(namespace?: string | null): Promise<string[]> {
+    const result =
+      namespace === undefined
+        ? await this.pool.query<{ tag_name: string }>(
+            "SELECT DISTINCT tag_name FROM url_tags ORDER BY tag_name"
+          )
+        : await this.pool.query<{ tag_name: string }>(
+            `SELECT DISTINCT t.tag_name FROM url_tags t
+             JOIN urls u ON u.id = t.url_id
+             WHERE ${sameNamespace("u.namespace", "$1")}
+             ORDER BY t.tag_name`,
+            [namespace]
+          )
+    return result.rows.map((r) => r.tag_name)
   }
 
   async addTag(urlId: number, tagName: string): Promise<void> {

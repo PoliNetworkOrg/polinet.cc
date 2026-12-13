@@ -129,6 +129,9 @@ function EditUrlForm({
   return (
     <form {...getFormProps(form, {})} action={action}>
       <input type="hidden" name="currentShortCode" value={url.short_code} />
+      {url.namespace && (
+        <input type="hidden" name="namespace" value={url.namespace} />
+      )}
       {url.aliases.map((alias, i) => (
         <input
           key={alias}
