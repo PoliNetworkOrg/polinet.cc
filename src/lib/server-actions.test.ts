@@ -263,7 +263,7 @@ describe("URL actions in namespaces", () => {
       NO_STATE,
       form({ url: "https://g.org", shortCode: "abc", namespace: "g" })
     )
-    expect(created.error).toBeNull()
+    expect(created).toMatchObject({ error: null, createdNamespace: "g" })
     expect(await codesIn("g")).toEqual(["ABC=https://g.org"])
     expect(await codesIn(null)).toEqual([])
 
@@ -279,6 +279,68 @@ describe("URL actions in namespaces", () => {
 
     expect(await actions.deleteUrl("abc", "g")).toEqual({ error: null })
     expect(await codesIn("g")).toEqual([])
+  })
+
+  it.each([
+    { namespace: "g", expectedAlias: "WIKI" },
+    { namespace: null, expectedAlias: "wiki" },
+  ])(
+    "uses the namespace's alias identity when editing ($namespace)",
+    async ({ namespace, expectedAlias }) => {
+      const { editUrl } = await import("./actions")
+      const { urlService } = await import("./url-service")
+      signIn("admin")
+      await urlService.createShortUrl(
+        "https://g.org",
+        "MAIN",
+        [],
+        ["WIKI"],
+        namespace
+      )
+
+      const fields = editForm({
+        currentShortCode: "MAIN",
+        shortCode: "MAIN",
+        "initialAliases[0]": "WIKI",
+        "aliases[0]": "wiki",
+      })
+      if (namespace) fields.set("namespace", namespace)
+
+      expect((await editUrl(NO_STATE, fields)).error).toBeNull()
+      expect(
+        (await urlService.getUrlByShortCode("MAIN", namespace))?.aliases
+      ).toEqual([expectedAlias])
+    }
+  )
+
+  it("returns action errors when the managed status lookup fails", async () => {
+    const actions = await import("./actions")
+    const { namespaceService } = await import("./namespace-service")
+    const lookup = vi
+      .spyOn(namespaceService, "isManaged")
+      .mockRejectedValue(new Error("Database unavailable"))
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {})
+    signIn("admin")
+
+    try {
+      const [created, deleted] = await Promise.all([
+        actions.createUrl(
+          NO_STATE,
+          form({ url: "https://g.org", shortCode: "abc", namespace: "g" })
+        ),
+        actions.deleteUrl("abc", "g"),
+      ])
+
+      expect(created).toMatchObject({
+        error: "Failed to create URL",
+        lastResult: { status: "error" },
+      })
+      expect(deleted).toEqual({ error: "Failed to delete URL" })
+      expect(await codesIn("g")).toEqual([])
+    } finally {
+      lookup.mockRestore()
+      logError.mockRestore()
+    }
   })
 
   it("refuse links of a managed namespace, also when called directly", async () => {
@@ -305,13 +367,11 @@ describe("URL actions in namespaces", () => {
 
     // the root is not affected, and without login nothing is managed
     expect(
-      (
-        await actions.createUrl(
-          NO_STATE,
-          form({ url: "https://example.com", shortCode: "root" })
-        )
-      ).error
-    ).toBeNull()
+      await actions.createUrl(
+        NO_STATE,
+        form({ url: "https://example.com", shortCode: "root" })
+      )
+    ).toMatchObject({ error: null, createdNamespace: null })
     caller.authEnabled = false
     expect(await actions.deleteUrl("main", "g")).toEqual({ error: null })
   })

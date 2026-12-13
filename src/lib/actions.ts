@@ -3,6 +3,7 @@
 import type { SubmissionResult } from "@conform-to/react"
 import { parseWithZod } from "@conform-to/zod/v4"
 import { canRead, canWrite, getRole, isAuthEnabled } from "./auth"
+import { normalizeCode } from "./codes"
 import { namespaceService } from "./namespace-service"
 import type { AliasStatsResult, NamespaceRecord, UrlRecord } from "./schemas"
 import {
@@ -55,6 +56,10 @@ type FormActionState = {
   lastResult: SubmissionResult<string[]> | null
 }
 
+type CreateUrlFormState = FormActionState & {
+  createdNamespace?: string | null
+}
+
 /**
  * A valid form replies with status "success" even when the server-side work
  * then fails, which the dialogs read as success and close. Reply with the
@@ -76,9 +81,9 @@ function withFormError(
 
 export async function createUrl(
   // required by useActionState; every submission starts from a clean state
-  _prevState: FormActionState,
+  _prevState: CreateUrlFormState,
   formData: FormData
-): Promise<FormActionState> {
+): Promise<CreateUrlFormState> {
   const submission = parseWithZod(formData, { schema: createUrlFormSchema })
 
   const result: FormActionState = {
@@ -92,10 +97,10 @@ export async function createUrl(
 
   if (submission.status === "success") {
     const namespace = submission.value.namespace ?? null
-    if (await isManagedNamespace(namespace)) {
-      return withFormError(result, submission, MANAGED)
-    }
     try {
+      if (await isManagedNamespace(namespace)) {
+        return withFormError(result, submission, MANAGED)
+      }
       await urlService.createShortUrl(
         submission.value.url,
         submission.value.shortCode,
@@ -103,7 +108,7 @@ export async function createUrl(
         submission.value.aliases,
         namespace
       )
-      result.error = null
+      return { ...result, createdNamespace: namespace }
     } catch (error) {
       return withFormError(
         result,
@@ -144,9 +149,15 @@ export async function editUrl(
       if (await isManagedNamespace(namespace)) {
         return withFormError(result, submission, MANAGED)
       }
+      const submitted = new Set(
+        aliases.map((code) => normalizeCode(code, namespace))
+      )
+      const initial = new Set(
+        initialAliases.map((code) => normalizeCode(code, namespace))
+      )
       const updated = await urlService.updateUrl(currentShortCode, url, tags, {
-        addAliases: aliases.filter((a) => !initialAliases.includes(a)),
-        removeAliases: initialAliases.filter((a) => !aliases.includes(a)),
+        addAliases: [...submitted].filter((code) => !initial.has(code)),
+        removeAliases: [...initial].filter((code) => !submitted.has(code)),
         newShortCode: shortCode,
         namespace,
       })
@@ -172,9 +183,9 @@ export async function deleteUrl(
   }
   const ns = parseNamespace(namespace)
   if (ns === undefined) return { error: "URL not found" }
-  if (await isManagedNamespace(ns)) return { error: MANAGED }
 
   try {
+    if (await isManagedNamespace(ns)) return { error: MANAGED }
     const deleted = await urlService.deleteUrl(shortCode, ns)
     return { error: deleted ? null : "URL not found" }
   } catch (error) {

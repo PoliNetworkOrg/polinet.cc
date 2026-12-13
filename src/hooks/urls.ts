@@ -22,6 +22,14 @@ function namespacePrefix(namespace: string | null): string {
   return namespace ? `/namespaces/${encodeURIComponent(namespace)}` : ""
 }
 
+export function namespaceQueryKey(
+  resource: "urls" | "tags",
+  namespace: string | null,
+  apiToken?: string
+) {
+  return [resource, apiToken, namespace ?? ""] as const
+}
+
 async function fetchUrls(
   params: UrlsQueryParams,
   namespace: string | null,
@@ -57,7 +65,7 @@ export function useUrls(
 ) {
   const keys = Object.values(params).map((value) => value ?? "")
   const query = useQuery({
-    queryKey: ["urls", apiToken, namespace ?? "", ...keys],
+    queryKey: [...namespaceQueryKey("urls", namespace, apiToken), ...keys],
     queryFn: () =>
       fetchUrls(params, namespace, apiToken).catch((error) => {
         console.error("Error fetching URLs:", error)
@@ -95,7 +103,7 @@ async function fetchAllTags(
 /** The tags in use in `namespace` (null: the root). */
 export function useAllTags(namespace: string | null, apiToken?: string) {
   const query = useQuery({
-    queryKey: ["tags", apiToken, namespace ?? ""],
+    queryKey: namespaceQueryKey("tags", namespace, apiToken),
     queryFn: () => fetchAllTags(namespace, apiToken),
     staleTime: 1000 * 60,
   })

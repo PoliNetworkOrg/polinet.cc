@@ -35,7 +35,7 @@ import { Badge } from "./ui/badge"
 interface CreateUrlDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onSuccess: () => void
+  onSuccess: (namespace: string | null) => void
   /** the namespaces the user may create links in, besides the root */
   namespaces: NamespaceRecord[]
   /** preselected when the dialog opens; null is the root */
@@ -210,10 +210,8 @@ export function CreateUrlDialog({
   defaultNamespace,
 }: CreateUrlDialogProps) {
   const domain = useDomain()
-  const [{ error, lastResult }, action, pending] = useActionState(createUrl, {
-    error: null,
-    lastResult: null,
-  })
+  const [{ createdNamespace, error, lastResult }, action, pending] =
+    useActionState(createUrl, { error: null, lastResult: null })
   const [aliases, setAliases] = useState<string[]>([])
   const [tags, setTags] = useState<string[]>([])
   const [namespace, setNamespace] = useState<string | null>(defaultNamespace)
@@ -232,16 +230,16 @@ export function CreateUrlDialog({
   })
 
   useEffect(() => {
-    if (lastResult && form.status === "success") {
+    if (createdNamespace !== undefined && form.status === "success") {
       toast.success("Short URL created successfully!")
       setAliases([])
       setTags([])
-      onSuccessRef.current()
+      onSuccessRef.current(createdNamespace)
     } else if (lastResult && error) {
       console.error("Error creating URL:", error)
       toast.error(`Error creating URL: ${error}`)
     }
-  }, [lastResult, error, form.status])
+  }, [createdNamespace, lastResult, error, form.status])
 
   useEffect(() => {
     if (!open) {

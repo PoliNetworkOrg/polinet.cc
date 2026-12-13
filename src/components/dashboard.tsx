@@ -1,6 +1,7 @@
 "use client"
 
 import { SiGithub as Github } from "@icons-pack/react-simple-icons"
+import { useQueryClient } from "@tanstack/react-query"
 import {
   FileCodeCorner,
   FolderTree,
@@ -43,7 +44,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { useAllTags, useNamespaces, useUrls } from "@/hooks/urls"
+import {
+  namespaceQueryKey,
+  useAllTags,
+  useNamespaces,
+  useUrls,
+} from "@/hooks/urls"
 import { deleteUrl } from "@/lib/actions"
 import type { Role } from "@/lib/auth"
 import type { UrlRecord, UrlsQueryParams } from "@/lib/schemas"
@@ -84,6 +90,7 @@ export function Dashboard({
   const canModify = userRole === "admin"
 
   const domain = useDomain()
+  const queryClient = useQueryClient()
   const searchParams = useSearchParams()
   const { namespaces, refetch: refetchNamespaces } = useNamespaces(apiToken)
   const requested = searchParams.get(NAMESPACE_PARAM)
@@ -527,9 +534,13 @@ export function Dashboard({
               (ns) => !(authEnabled && ns.managed)
             )}
             defaultNamespace={canEdit ? namespace : null}
-            onSuccess={() => {
-              refetch()
-              refetchTags()
+            onSuccess={(createdNamespace) => {
+              void queryClient.invalidateQueries({
+                queryKey: namespaceQueryKey("urls", createdNamespace, apiToken),
+              })
+              void queryClient.invalidateQueries({
+                queryKey: namespaceQueryKey("tags", createdNamespace, apiToken),
+              })
               setCreateDialogOpen(false)
             }}
           />
