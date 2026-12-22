@@ -104,14 +104,23 @@ or `src/app/globals.css` by hand beyond what shadcn generates. Comments explain 
 - Changes that need work elsewhere (backend, `polinetwork-cd`, Cloudflare) are tracked as issues in those repositories
   and linked from the PR.
 
-## Commits and pull requests
+## Commits
 
-Use [Conventional Commits](https://www.conventionalcommits.org) for commits and PR titles: `<type>[scope][!]:
-<description>`, with an accurate type (`feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci`, `chore`), a body
-when the change needs context, and `!` or a `BREAKING CHANGE:` footer for breaking changes. PRs are squash-merged, so
-the PR title (or the only commit's message) becomes the commit on `main`.
+Use [Conventional Commits](https://www.conventionalcommits.org): `<type>[scope][!]: <description>`, with an accurate
+type (`feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci`, `chore`), a body when the change needs context, and `!`
+or a `BREAKING CHANGE:` footer for breaking changes.
 
-Branch from `main`, keep a PR to one change, and reference the issue it closes.
+## Pull requests
+
+- Never make a PR unless the developer explicitly asks you to do so.
+- Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
+- Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); End with the model and harness that did the work.
+- UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
+- One request is one PR. Split only when asked.
+- When babysitting: in T3code, call `watch_pull_request` and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
+- PR titles follow the same format as commits: PRs are squash-merged, so the PR title (or the only commit's message) becomes the commit on `main`.
+- Branch from `main` and reference the issue the PR closes.
+- Keep the checklist of the [PR template](.github/pull_request_template.md) in the body.
 
 ## Before handing back
 
