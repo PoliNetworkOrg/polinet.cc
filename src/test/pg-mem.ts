@@ -13,5 +13,20 @@ export function newTestDb(...args: Parameters<typeof newDb>) {
     implementation: () => null,
     impure: true,
   })
+  db.public.registerFunction({
+    name: "date_trunc",
+    args: [DataType.text, DataType.timestamptz],
+    returns: DataType.timestamptz,
+    // init.sql only truncates to the day, in UTC
+    implementation: (_unit: string, at: Date) =>
+      new Date(Math.floor(at.getTime() / 86_400_000) * 86_400_000),
+  })
+  db.public.registerFunction({
+    name: "to_char",
+    args: [DataType.date, DataType.text],
+    returns: DataType.text,
+    // the services only format days, as YYYY-MM-DD
+    implementation: (day: Date) => day.toISOString().slice(0, 10),
+  })
   return db
 }

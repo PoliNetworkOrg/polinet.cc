@@ -39,6 +39,13 @@ const SCHEMA_SQL = `
   CREATE UNIQUE INDEX idx_urls_namespace_short_code ON urls(namespace, short_code);
   CREATE UNIQUE INDEX idx_aliases_namespace_alias_code ON url_aliases(namespace, alias_code);
 
+  CREATE TABLE url_daily_clicks (
+    url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
+    day DATE NOT NULL,
+    clicks INTEGER NOT NULL,
+    PRIMARY KEY (url_id, day)
+  );
+
   CREATE TABLE url_tags (
     url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
     tag_name VARCHAR(50) NOT NULL,
@@ -453,6 +460,60 @@ describe("UrlService", () => {
     expect(stats?.aliases).toMatchObject([
       { alias_code: "abc", last_clicked_at: null },
     ])
+  })
+
+  it("counts clicks per Rome day, over every code, and never their time", async () => {
+    const { UrlService } = await import("./url-service")
+    const service = new UrlService()
+    const record = await service.createShortUrl(
+      "https://example.com",
+      "abc",
+      [],
+      ["wiki"]
+    )
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      vi.setSystemTime(new Date("2026-12-23T22:59:59Z"))
+      await service.incrementClickCount("abc")
+      await service.incrementClickCount("wiki")
+      // midnight in Rome
+      vi.setSystemTime(new Date("2026-12-23T23:00:00Z"))
+      await service.incrementClickCount("wiki")
+      vi.setSystemTime(new Date("2026-12-25T10:20:30Z"))
+
+      const stats = await service.getAliasStats("abc")
+      expect(stats?.dailyClicks).toHaveLength(30)
+      expect(stats?.dailyClicks?.[0]).toEqual({ day: "2026-11-26", clicks: 0 })
+      expect(stats?.dailyClicks?.slice(-3)).toEqual([
+        { day: "2026-12-23", clicks: 2 },
+        { day: "2026-12-24", clicks: 1 },
+        { day: "2026-12-25", clicks: 0 },
+      ])
+      expect(stats?.urlLastClickedAt).toEqual(new Date("2026-12-23T00:00:00Z"))
+      expect(stats?.aliases[0].last_clicked_at).toEqual(
+        new Date("2026-12-24T00:00:00Z")
+      )
+      expect((await service.getUrlByShortCode("abc"))?.last_clicked_at).toEqual(
+        new Date("2026-12-24T00:00:00Z")
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+
+    const { rows } = await pool.query("SELECT * FROM url_daily_clicks")
+    expect(Object.keys(rows[0]).sort()).toEqual(["clicks", "day", "url_id"])
+
+    // a click on a URL deleted meanwhile counts nowhere and doesn't fail
+    const target = await service.resolveClickTarget("abc")
+    await service.deleteUrl("abc")
+    if (target) await service.recordClick(target)
+    expect(
+      (
+        await pool.query("SELECT * FROM url_daily_clicks WHERE url_id = $1", [
+          record.id,
+        ])
+      ).rows
+    ).toEqual([])
   })
 
   it("claims an alias under a code lock inside the URL's transaction", async () => {

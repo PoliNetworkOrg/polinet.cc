@@ -1,5 +1,7 @@
 import { nanoid } from "nanoid"
 import type { PoolClient } from "pg"
+import { env } from "@/env"
+import { addDays, calendarDay, STATS_DAYS } from "./click-days"
 import {
   lockCodes,
   lockNamespace,
@@ -11,7 +13,9 @@ import { getPool } from "./db"
 import {
   type AliasRecord,
   type AliasStatsResult,
+  type DailyClicks,
   type GetUrlsQueryParams,
+  type NamespaceDailyClicks,
   type PaginatedUrlsResponse,
   type SyncResult,
   URLRecord,
@@ -795,20 +799,30 @@ export class UrlService {
 
   /**
    * Counts a click on a resolved target: the URL's total always, plus the
-   * alias's own counter or the primary code's last-click time. Addressed by
-   * id, not code, as codes are only unique per namespace. A primary click is
-   * a single statement, as the redirect shares the pool.
+   * alias's own counter or the primary code's last-click day, plus the URL's
+   * count for today. Addressed by id, not code, as codes are only unique per
+   * namespace. A primary click takes two single statements rather than a
+   * transaction, as the redirect shares the pool.
+   *
+   * Counts stay anonymous: nothing about the visitor reaches this method, and
+   * only the day of a click is stored, never its time.
    */
   async recordClick(target: ClickTarget): Promise<void> {
+    const today = calendarDay(new Date(), env.TIME_ZONE)
+    const midnight = new Date(today)
     if (target.aliasId === null) {
-      await this.pool.query(
+      const counted = await this.pool.query(
         `UPDATE urls
          SET click_count = click_count + 1,
-             last_clicked_at = CURRENT_TIMESTAMP,
-             primary_last_clicked_at = CURRENT_TIMESTAMP
+             last_clicked_at = $2,
+             primary_last_clicked_at = $2
          WHERE id = $1`,
-        [target.urlId]
+        [target.urlId, midnight]
       )
+      // no row: the URL was deleted meanwhile
+      if ((counted.rowCount ?? 0) > 0) {
+        await this.countDay(this.pool, target.urlId, today)
+      }
       return
     }
 
@@ -819,23 +833,76 @@ export class UrlService {
       await client.query("BEGIN")
       await client.query(
         `UPDATE urls
-         SET click_count = click_count + 1, last_clicked_at = CURRENT_TIMESTAMP
+         SET click_count = click_count + 1, last_clicked_at = $2
          WHERE id = $1`,
-        [target.urlId]
+        [target.urlId, midnight]
       )
       const counted = await client.query(
         `UPDATE url_aliases
-         SET click_count = click_count + 1, last_clicked_at = CURRENT_TIMESTAMP
+         SET click_count = click_count + 1, last_clicked_at = $3
          WHERE id = $1 AND url_id = $2`,
-        [target.aliasId, target.urlId]
+        [target.aliasId, target.urlId, midnight]
       )
-      await client.query((counted.rowCount ?? 0) > 0 ? "COMMIT" : "ROLLBACK")
+      if ((counted.rowCount ?? 0) === 0) {
+        await client.query("ROLLBACK")
+        return
+      }
+      await this.countDay(client, target.urlId, today)
+      await client.query("COMMIT")
     } catch (e) {
       await client.query("ROLLBACK")
       throw e
     } finally {
       client.release()
     }
+  }
+
+  private async countDay(client: QueryClient, urlId: number, day: string) {
+    await client.query(
+      `INSERT INTO url_daily_clicks (url_id, day, clicks)
+       VALUES ($1, $2::date, 1)
+       ON CONFLICT (url_id, day)
+       DO UPDATE SET clicks = url_daily_clicks.clicks + 1`,
+      [urlId, day]
+    )
+  }
+
+  /**
+   * Clicks per day of a namespace's URLs, from `from` to `to` included, by
+   * their current primary code. Days without clicks are left out.
+   */
+  async getDailyClicks(
+    namespace: string,
+    from: string,
+    to: string
+  ): Promise<NamespaceDailyClicks> {
+    const result = await this.pool.query(
+      `SELECT u.short_code, to_char(d.day, 'YYYY-MM-DD') AS day, d.clicks
+       FROM url_daily_clicks d
+       JOIN urls u ON u.id = d.url_id
+       WHERE u.namespace = $1 AND d.day >= $2::date AND d.day <= $3::date
+       ORDER BY d.day, u.short_code`,
+      [namespace, from, to]
+    )
+    return result.rows
+  }
+
+  /** Every one of the last `STATS_DAYS` days, today included. */
+  private async recentClicks(urlId: number): Promise<DailyClicks[]> {
+    const today = calendarDay(new Date(), env.TIME_ZONE)
+    const first = addDays(today, 1 - STATS_DAYS)
+    const result = await this.pool.query(
+      `SELECT to_char(day, 'YYYY-MM-DD') AS day, clicks
+       FROM url_daily_clicks WHERE url_id = $1 AND day >= $2::date`,
+      [urlId, first]
+    )
+    const byDay = new Map<string, number>(
+      result.rows.map((row) => [row.day, row.clicks])
+    )
+    return Array.from({ length: STATS_DAYS }, (_, i) => {
+      const day = addDays(first, i)
+      return { day, clicks: byDay.get(day) ?? 0 }
+    })
   }
 
   // ── Alias methods ──────────────────────────────────────────────────────────
@@ -900,14 +967,15 @@ export class UrlService {
    * `urls.click_count` is the total over every route, including aliases that
    * were removed since (`removed_alias_click_count`). Clicks on the primary
    * code are derived from those: total - aliases - removed aliases. One
-   * statement, so all counters come from the same snapshot.
+   * statement, so all those counters come from the same snapshot; the clicks
+   * per day are read next.
    */
   async getAliasStats(
     shortCode: string,
     namespace: string | null = null
   ): Promise<AliasStatsResult | null> {
     const result = await this.pool.query(
-      `SELECT u.click_count, u.primary_last_clicked_at,
+      `SELECT u.id, u.click_count, u.primary_last_clicked_at,
               u.removed_alias_click_count,
               a.id AS alias_id, a.url_id AS alias_url_id, a.alias_code,
               a.click_count AS alias_click_count,
@@ -943,6 +1011,7 @@ export class UrlService {
       urlLastClickedAt: first.primary_last_clicked_at,
       removedAliasClickCount,
       aliases,
+      dailyClicks: await this.recentClicks(first.id),
     }
   }
 

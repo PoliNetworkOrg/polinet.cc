@@ -1,7 +1,8 @@
 import fs from "node:fs"
 import path from "node:path"
-import { type IMemoryDb, newDb } from "pg-mem"
+import type { IMemoryDb } from "pg-mem"
 import { describe, expect, it } from "vitest"
+import { newTestDb } from "@/test/pg-mem"
 
 const INIT_SQL = fs.readFileSync(path.join(__dirname, "init.sql"), "utf-8")
 
@@ -47,7 +48,8 @@ const PRE_NAMESPACE_SQL = `
  * Runs init.sql on pg-mem, which has no PL/pgSQL: DO blocks are run here
  * instead, supporting the only shape init.sql uses,
  * `IF [NOT] EXISTS (<query>) THEN <statements> END IF;`. Returns the guarded
- * statements that ran.
+ * statements that ran. It has no AT TIME ZONE either: the tests'
+ * date_trunc works in UTC.
  */
 function runInitSql(db: IMemoryDb, sql: string): string[] {
   const ran: string[] = []
@@ -61,7 +63,8 @@ function runInitSql(db: IMemoryDb, sql: string): string[] {
     const guards = part.matchAll(
       /IF (NOT )?EXISTS \(([\s\S]*?)\)\s+THEN([\s\S]*?)END IF;/g
     )
-    for (const [, not, condition, statement] of guards) {
+    for (const [, not, condition, guarded] of guards) {
+      const statement = guarded.replaceAll(" AT TIME ZONE 'UTC'", "")
       // assertions on the system catalogs, which pg-mem leaves empty: they
       // are checked against a real Postgres instead
       if (statement.trim().startsWith("RAISE")) continue
@@ -78,15 +81,15 @@ describe("init.sql", () => {
   it("upgrades a database created before aliases, keeping its rows", async () => {
     // pg-mem flags the constraints of a CREATE TABLE IF NOT EXISTS that it
     // skips because the table exists; Postgres skips them silently too
-    const db = newDb({ noAstCoverageCheck: true })
+    const db = newTestDb({ noAstCoverageCheck: true })
     db.public.none(PREVIOUS_URLS_SQL)
     db.public.none(
       "INSERT INTO urls (original_url, short_code, click_count) VALUES ('https://example.com', 'abc', 7)"
     )
 
-    // the three click columns, then the namespace migration of urls
-    // (url_aliases is created with its namespace column)
-    expect(runInitSql(db, INIT_SQL)).toHaveLength(4)
+    // the three click columns, the namespace migration of urls (url_aliases is
+    // created with its namespace column), then the last-click days
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(5)
     // runs on every start: idempotent, and without ALTER TABLE (and its
     // exclusive lock) once the columns exist
     expect(runInitSql(db, INIT_SQL)).toEqual([])
@@ -106,7 +109,7 @@ describe("init.sql", () => {
   })
 
   it("upgrades a database created before namespaces, keeping its rows", () => {
-    const db = newDb({ noAstCoverageCheck: true })
+    const db = newTestDb({ noAstCoverageCheck: true })
     db.public.none(PRE_NAMESPACE_SQL)
     db.public.none(`
       INSERT INTO urls (original_url, short_code, click_count)
@@ -114,7 +117,7 @@ describe("init.sql", () => {
       INSERT INTO url_aliases (url_id, alias_code) SELECT id, 'wiki' FROM urls;
     `)
 
-    expect(runInitSql(db, INIT_SQL)).toHaveLength(2)
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(3)
     expect(runInitSql(db, INIT_SQL)).toEqual([])
 
     expect(
@@ -155,10 +158,47 @@ describe("init.sql", () => {
     ).toThrow()
   })
 
+  it("keeps only the day of the last clicks stored before daily clicks", () => {
+    const db = newTestDb({ noAstCoverageCheck: true })
+    db.public.none(PRE_NAMESPACE_SQL)
+    db.public.none(`
+      INSERT INTO urls (original_url, short_code, click_count, last_clicked_at, primary_last_clicked_at)
+      VALUES ('https://example.com', 'abc', 7, '2026-12-24T18:31:07Z', '2026-12-20T09:12:44Z'),
+             ('https://example.org', 'new', 0, NULL, NULL);
+      INSERT INTO url_aliases (url_id, alias_code, click_count, last_clicked_at)
+      SELECT id, 'wiki', 3, last_clicked_at FROM urls WHERE short_code = 'abc';
+    `)
+    runInitSql(db, INIT_SQL)
+
+    expect(
+      db.public.many(
+        "SELECT click_count, last_clicked_at, primary_last_clicked_at FROM urls ORDER BY id"
+      )
+    ).toEqual([
+      {
+        click_count: 7,
+        last_clicked_at: new Date("2026-12-24T00:00:00Z"),
+        primary_last_clicked_at: new Date("2026-12-20T00:00:00Z"),
+      },
+      {
+        click_count: 0,
+        last_clicked_at: null,
+        primary_last_clicked_at: null,
+      },
+    ])
+    expect(
+      db.public.many("SELECT click_count, last_clicked_at FROM url_aliases")
+    ).toEqual([
+      { click_count: 3, last_clicked_at: new Date("2026-12-24T00:00:00Z") },
+    ])
+    expect(db.public.many("SELECT * FROM url_daily_clicks")).toEqual([])
+  })
+
   it("creates a fresh database and leaves it alone afterwards", () => {
-    const db = newDb({ noAstCoverageCheck: true })
-    // only the click columns, which the urls CREATE TABLE still leaves out
-    expect(runInitSql(db, INIT_SQL)).toHaveLength(3)
+    const db = newTestDb({ noAstCoverageCheck: true })
+    // only the click columns, which the urls CREATE TABLE still leaves out,
+    // and the last-click days, on no rows
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(4)
     expect(runInitSql(db, INIT_SQL)).toEqual([])
     db.public.none(`
       INSERT INTO namespaces (name) VALUES ('g');
@@ -174,7 +214,7 @@ describe("init.sql", () => {
   })
 
   it("replaces is_session with a token kind, keeping every token", () => {
-    const db = newDb({ noAstCoverageCheck: true })
+    const db = newTestDb({ noAstCoverageCheck: true })
     db.public.none(`
       CREATE TABLE api_tokens (
         id SERIAL PRIMARY KEY,
@@ -196,8 +236,9 @@ describe("init.sql", () => {
         ('Dashboard session', '${"b".repeat(64)}', 'pn_bbbbbb', 'viewer', TRUE, 'u1', 'Ada', 'ada@example.com');
     `)
 
-    // the click columns (urls is created here), then kind and is_session
-    expect(runInitSql(db, INIT_SQL)).toHaveLength(5)
+    // the click columns (urls is created here), the last-click days, then kind
+    // and is_session
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(6)
     expect(runInitSql(db, INIT_SQL)).toEqual([])
 
     expect(

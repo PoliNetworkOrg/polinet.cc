@@ -40,6 +40,13 @@ const SCHEMA_SQL = `
   CREATE UNIQUE INDEX idx_urls_namespace_short_code ON urls(namespace, short_code);
   CREATE UNIQUE INDEX idx_aliases_namespace_alias_code ON url_aliases(namespace, alias_code);
 
+  CREATE TABLE url_daily_clicks (
+    url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
+    day DATE NOT NULL,
+    clicks INTEGER NOT NULL,
+    PRIMARY KEY (url_id, day)
+  );
+
   CREATE TABLE url_tags (
     url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
     tag_name VARCHAR(50) NOT NULL,

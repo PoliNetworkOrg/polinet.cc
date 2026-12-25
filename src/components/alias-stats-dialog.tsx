@@ -9,8 +9,10 @@ import {
   promoteAlias,
   removeAlias,
 } from "@/lib/actions"
+import { lastClickDay } from "@/lib/click-days"
 import type { AliasStatsResult, UrlRecord } from "@/lib/schemas"
-import { relativeTime, shortPath } from "@/lib/utils"
+import { shortPath } from "@/lib/utils"
+import { DailyClicksChart } from "./daily-clicks-chart"
 import { Button } from "./ui/button"
 import {
   Dialog,
@@ -202,7 +204,7 @@ export function AliasStatsDialog({
                 {stats.urlClickCount} clicks
               </span>
               <span className="w-24 text-right text-xs text-muted-foreground">
-                {relativeTime(stats.urlLastClickedAt)}
+                {lastClickDay(stats.urlLastClickedAt)}
               </span>
             </div>
             {stats.removedAliasClickCount > 0 && (
@@ -231,7 +233,7 @@ export function AliasStatsDialog({
                     {a.click_count} clicks
                   </span>
                   <span className="w-24 text-right text-xs text-muted-foreground">
-                    {relativeTime(a.last_clicked_at)}
+                    {lastClickDay(a.last_clicked_at)}
                   </span>
                   {canModify && (
                     <>
@@ -265,6 +267,10 @@ export function AliasStatsDialog({
               ))
             )}
           </div>
+        )}
+
+        {!loading && stats?.dailyClicks && (
+          <DailyClicksChart days={stats.dailyClicks} />
         )}
 
         <DialogFooter>

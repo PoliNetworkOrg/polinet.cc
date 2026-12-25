@@ -9,6 +9,6 @@ export default defineConfig({
     environment: "node",
     // Skip @t3-oss/env validation so importing modules doesn't require real
     // secrets/DB config.
-    env: { SKIP_ENV_VALIDATION: "true" },
+    env: { SKIP_ENV_VALIDATION: "true", TIME_ZONE: "Europe/Rome" },
   },
 })

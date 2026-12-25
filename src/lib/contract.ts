@@ -2,7 +2,9 @@ import { initContract } from "@ts-rest/core"
 import z from "zod"
 import {
   AliasStatsResult,
+  GetDailyClicksQueryParams,
   GetUrlsQueryParams,
+  NamespaceDailyClicks,
   NamespaceRecord,
   PaginatedUrlsResponse,
   SyncResult,
@@ -227,6 +229,19 @@ export const contract = c.router(
       },
       summary: "Get the URLs of a namespace with pagination and filters",
       description: NAMESPACE_READ_DESCRIPTION,
+    },
+    getNamespacedDailyClicks: {
+      method: "GET",
+      path: "/namespaces/:namespace/clicks",
+      pathParams: namespacePathParams,
+      query: GetDailyClicksQueryParams,
+      responses: {
+        200: NamespaceDailyClicks,
+        403: APIError,
+        404: APIError,
+      },
+      summary: "Get the clicks per day of the URLs of a namespace",
+      description: `${NAMESPACE_READ_DESCRIPTION} One entry per URL and day with clicks, aliases included, oldest day first; days without clicks are left out. Days follow the server's TIME_ZONE, and today's count still grows. Anonymous totals: nothing about who clicked is stored.`,
     },
     getNamespacedTags: {
       method: "GET",

@@ -79,6 +79,9 @@ The published image (`ghcr.io/polinetworkorg/polinet.cc`) must work for any depl
 - The redirect never waits on bookkeeping: click counting is fire-and-forget and must not be able to fail it.
 - Never log or store API tokens (only their SHA-256 hash and display prefix), session contents, IP addresses or user
   agents.
+- Clicks are anonymous totals: one count per link and day (`url_daily_clicks`, days in `TIME_ZONE`) and the day of the last
+  click. Never add the visitor, a hash of them, their country or device, or the time or hour of a click: the privacy policy
+  and the backend's use of these counts rely on it (PoliNetworkOrg/backend#205).
 
 ### Code style
 

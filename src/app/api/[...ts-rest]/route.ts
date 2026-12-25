@@ -321,6 +321,20 @@ const handler = createNextHandler(
       })
       return { status: 200, body: result }
     },
+    getNamespacedDailyClicks: async ({ params, query, headers }) => {
+      const auth = await authorizeNamespace(headers, params.namespace, "read")
+      if (!auth.ok) return auth.response
+
+      if (!(await namespaceService.getNamespace(params.namespace))) {
+        return NAMESPACE_NOT_FOUND
+      }
+      const clicks = await urlService.getDailyClicks(
+        params.namespace,
+        query.from,
+        query.to
+      )
+      return { status: 200, body: clicks }
+    },
     getNamespacedTags: async ({ params, headers }) => {
       const auth = await authorizeNamespace(headers, params.namespace, "read")
       if (!auth.ok) return auth.response
