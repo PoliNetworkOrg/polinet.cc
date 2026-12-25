@@ -22,6 +22,10 @@ const zodSchemaTransformer: SchemaTransformerSync = ({ schema, type }) => {
         jsonSchema.type = "string"
         jsonSchema.format = "date-time"
       }
+      // Zod leaves out the default of inputs that are transformed
+      if (zodSchema._zod.def.type === "default") {
+        jsonSchema.default ??= zodSchema._zod.def.defaultValue
+      }
       // Zod closes output objects, which would make strict clients reject
       // responses as soon as a field is added: keep them open as before
       if (jsonSchema.additionalProperties === false) {

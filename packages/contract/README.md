@@ -70,7 +70,8 @@ patch version for everything else.
    ```
 
 [`publish-contract.yml`](https://github.com/PoliNetworkOrg/polinet.cc/blob/main/.github/workflows/publish-contract.yml)
-checks that the tag matches the version, runs the tests and publishes to npm.
+checks that the tagged commit is on `main` and that the tag matches the version, runs the tests and publishes to npm.
+Prereleases such as `0.2.0-rc.1` go to the `next` dist-tag, everything else to `latest`.
 
 ### One-time setup
 

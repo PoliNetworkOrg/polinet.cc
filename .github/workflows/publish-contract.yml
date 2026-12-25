@@ -23,6 +23,15 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # to look for the tagged commit on main
+
+      - name: Check that the tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME points to a commit that is not on main"
+            exit 1
+          fi
 
       - name: Check that the tag matches the package version
         run: |
@@ -56,5 +65,11 @@ jobs:
       - name: Pack
         run: pnpm --dir packages/contract pack --out "$RUNNER_TEMP/contract.tgz"
 
+      # npm refuses a prerelease without a tag, which also keeps it off `latest`
       - name: Publish
-        run: npm publish "$RUNNER_TEMP/contract.tgz" --access public
+        run: |
+          case "$GITHUB_REF_NAME" in
+            contract-v*-*) dist_tag=next ;;
+            *) dist_tag=latest ;;
+          esac
+          npm publish "$RUNNER_TEMP/contract.tgz" --access public --tag "$dist_tag"

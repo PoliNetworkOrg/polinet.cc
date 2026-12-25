@@ -67,6 +67,13 @@ export const PaginatedUrlsResponse = z.object({
   }),
 })
 
+// Query strings carry text, and `z.coerce.boolean()` alone reads "false" as
+// true. Any other value keeps the meaning it always had.
+const queryBoolean = z.preprocess(
+  (value) => (["false", "0"].includes(String(value)) ? false : value),
+  z.coerce.boolean()
+)
+
 export const GetUrlsQueryParams = z.object({
   page: z.coerce.number().int().positive().optional().default(1),
   limit: z.coerce.number().int().positive().max(100).optional().default(10),
@@ -76,7 +83,7 @@ export const GetUrlsQueryParams = z.object({
     .optional()
     .default("created_at"),
   sortOrder: z.enum(["asc", "desc"]).optional().default("desc"),
-  customOnly: z.coerce.boolean().optional().default(false),
+  customOnly: queryBoolean.optional().default(false),
   // filter by a single tag name (URL appears if it owns that tag)
   tag: z.string().optional(),
 })
