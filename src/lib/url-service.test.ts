@@ -503,6 +503,13 @@ describe("UrlService", () => {
     const { rows } = await pool.query("SELECT * FROM url_daily_clicks")
     expect(Object.keys(rows[0]).sort()).toEqual(["clicks", "day", "url_id"])
 
+    // one statement, so a primary click counts everywhere or nowhere
+    const primary = await service.resolveClickTarget("abc")
+    const query = vi.spyOn(pool, "query")
+    if (primary) await service.recordClick(primary)
+    expect(query).toHaveBeenCalledTimes(1)
+    query.mockRestore()
+
     // a click on a URL deleted meanwhile counts nowhere and doesn't fail
     const target = await service.resolveClickTarget("abc")
     await service.deleteUrl("abc")

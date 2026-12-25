@@ -40,12 +40,12 @@ export function formatDay(day: string | Date): string {
 
 /**
  * The day of a last click, which is all that is stored of it (midnight UTC of
- * that day): never "3h ago", which would describe that midnight.
+ * that day): never "3h ago", which would describe that midnight. `today` is
+ * the server's, as the days are: the browser may already be in another one.
  */
-export function lastClickDay(date: Date | null, now = new Date()): string {
+export function lastClickDay(date: Date | null, today: string): string {
   if (!date) return "never"
-  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
-  const days = Math.floor((today - date.getTime()) / DAY_MS)
+  const days = daysBetween(date.toISOString().slice(0, 10), today) - 1
   if (days <= 0) return "today"
   if (days === 1) return "yesterday"
   if (days < 30) return `${days}d ago`

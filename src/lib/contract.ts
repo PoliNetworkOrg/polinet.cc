@@ -29,6 +29,14 @@ const APIError = z.object({
   error: z.string(),
 })
 
+// how ts-rest answers a request that doesn't match the contract
+const RequestValidationError = z.object({
+  message: z.string(),
+  queryParameterErrors: z
+    .object({ issues: z.array(z.object({ message: z.string() })) })
+    .nullable(),
+})
+
 // Every endpoint requires an API token sent as `Authorization: Bearer
 // <token>`, unless authentication is disabled altogether for this deployment:
 // a personal one (created from the /admin dashboard's account menu), or a
@@ -237,11 +245,14 @@ export const contract = c.router(
       query: GetDailyClicksQueryParams,
       responses: {
         200: NamespaceDailyClicks,
+        400: RequestValidationError.describe(
+          "Invalid, reversed or too long range"
+        ),
         403: APIError,
         404: APIError,
       },
       summary: "Get the clicks per day of the URLs of a namespace",
-      description: `${NAMESPACE_READ_DESCRIPTION} One entry per URL and day with clicks, aliases included, oldest day first; days without clicks are left out. Days follow the server's TIME_ZONE, and today's count still grows. Anonymous totals: nothing about who clicked is stored.`,
+      description: `${NAMESPACE_READ_DESCRIPTION} One entry per URL and day with clicks, aliases included, oldest day first; days without clicks are left out, and so are the days before counting began. Days follow the server's TIME_ZONE, and today's count still grows. Anonymous totals: nothing about who clicked is stored.`,
     },
     getNamespacedTags: {
       method: "GET",

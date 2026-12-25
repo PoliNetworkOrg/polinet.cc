@@ -9,7 +9,7 @@ import {
   promoteAlias,
   removeAlias,
 } from "@/lib/actions"
-import { lastClickDay } from "@/lib/click-days"
+import { calendarDay, lastClickDay } from "@/lib/click-days"
 import type { AliasStatsResult, UrlRecord } from "@/lib/schemas"
 import { shortPath } from "@/lib/utils"
 import { DailyClicksChart } from "./daily-clicks-chart"
@@ -80,6 +80,10 @@ export function AliasStatsDialog({
   }, [open, url?.id])
 
   if (!url) return null
+
+  // the server's today: the browser may be in another time zone
+  const today =
+    stats?.dailyClicks?.at(-1)?.day ?? calendarDay(new Date(), "UTC")
 
   const handleAdd = async () => {
     const trimmed = aliasInput.trim()
@@ -204,7 +208,7 @@ export function AliasStatsDialog({
                 {stats.urlClickCount} clicks
               </span>
               <span className="w-24 text-right text-xs text-muted-foreground">
-                {lastClickDay(stats.urlLastClickedAt)}
+                {lastClickDay(stats.urlLastClickedAt, today)}
               </span>
             </div>
             {stats.removedAliasClickCount > 0 && (
@@ -233,7 +237,7 @@ export function AliasStatsDialog({
                     {a.click_count} clicks
                   </span>
                   <span className="w-24 text-right text-xs text-muted-foreground">
-                    {lastClickDay(a.last_clicked_at)}
+                    {lastClickDay(a.last_clicked_at, today)}
                   </span>
                   {canModify && (
                     <>

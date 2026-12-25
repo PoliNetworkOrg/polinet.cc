@@ -801,7 +801,8 @@ export class UrlService {
    * Counts a click on a resolved target: the URL's total always, plus the
    * alias's own counter or the primary code's last-click day, plus the URL's
    * count for today. Addressed by id, not code, as codes are only unique per
-   * namespace. A primary click takes two single statements rather than a
+   * namespace. A click counts everywhere or nowhere, so the totals and the
+   * days agree. A primary click takes a single statement rather than a
    * transaction, as the redirect shares the pool.
    *
    * Counts stay anonymous: nothing about the visitor reaches this method, and
@@ -811,18 +812,25 @@ export class UrlService {
     const today = calendarDay(new Date(), env.TIME_ZONE)
     const midnight = new Date(today)
     if (target.aliasId === null) {
-      const counted = await this.pool.query(
-        `UPDATE urls
-         SET click_count = click_count + 1,
-             last_clicked_at = $2,
-             primary_last_clicked_at = $2
-         WHERE id = $1`,
-        [target.urlId, midnight]
+      // nothing is inserted if the URL was deleted meanwhile
+      await this.pool.query(
+        `WITH counted AS (
+           UPDATE urls
+           SET click_count = click_count + 1,
+               last_clicked_at = $2,
+               primary_last_clicked_at = $2
+           WHERE id = $1
+           RETURNING id
+         ), daily AS (
+           INSERT INTO url_daily_clicks (url_id, day, clicks)
+           SELECT id, $3::date, 1 FROM counted
+           ON CONFLICT (url_id, day)
+           DO UPDATE SET clicks = url_daily_clicks.clicks + 1
+           RETURNING url_id
+         )
+         SELECT url_id FROM daily`,
+        [target.urlId, midnight, today]
       )
-      // no row: the URL was deleted meanwhile
-      if ((counted.rowCount ?? 0) > 0) {
-        await this.countDay(this.pool, target.urlId, today)
-      }
       return
     }
 
@@ -847,7 +855,13 @@ export class UrlService {
         await client.query("ROLLBACK")
         return
       }
-      await this.countDay(client, target.urlId, today)
+      await client.query(
+        `INSERT INTO url_daily_clicks (url_id, day, clicks)
+         VALUES ($1, $2::date, 1)
+         ON CONFLICT (url_id, day)
+         DO UPDATE SET clicks = url_daily_clicks.clicks + 1`,
+        [target.urlId, today]
+      )
       await client.query("COMMIT")
     } catch (e) {
       await client.query("ROLLBACK")
@@ -855,16 +869,6 @@ export class UrlService {
     } finally {
       client.release()
     }
-  }
-
-  private async countDay(client: QueryClient, urlId: number, day: string) {
-    await client.query(
-      `INSERT INTO url_daily_clicks (url_id, day, clicks)
-       VALUES ($1, $2::date, 1)
-       ON CONFLICT (url_id, day)
-       DO UPDATE SET clicks = url_daily_clicks.clicks + 1`,
-      [urlId, day]
-    )
   }
 
   /**

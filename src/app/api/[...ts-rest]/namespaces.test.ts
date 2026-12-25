@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server"
 import type { Pool } from "pg"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { contract } from "@/lib/contract"
 import { newTestDb } from "@/test/pg-mem"
 
 const SCHEMA_SQL = `
@@ -831,7 +832,13 @@ describe("/namespaces/:namespace/clicks", () => {
       path("2026-12-25", "2026-12-24"),
       path("2026-09-24", "2026-12-25"),
     ]) {
-      expect((await call("GET", bad, service)).status).toBe(400)
+      const response = await call("GET", bad, service)
+      expect(response.status).toBe(400)
+      expect(
+        contract.getNamespacedDailyClicks.responses[400].safeParse(
+          await response.json()
+        ).success
+      ).toBe(true)
     }
     const longest = await call("GET", path("2026-09-25", "2026-12-25"), service)
     expect(longest.status).toBe(200)

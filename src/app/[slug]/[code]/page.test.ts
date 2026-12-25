@@ -33,6 +33,13 @@ const SCHEMA_SQL = `
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE url_daily_clicks (
+    url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
+    day DATE NOT NULL,
+    clicks INTEGER NOT NULL,
+    PRIMARY KEY (url_id, day)
+  );
+
   -- see url-service.test.ts: pg-mem mishandles the partial indexes
   CREATE UNIQUE INDEX idx_urls_namespace_short_code ON urls(namespace, short_code);
   CREATE UNIQUE INDEX idx_aliases_namespace_alias_code ON url_aliases(namespace, alias_code);
@@ -81,6 +88,11 @@ describe("namespaced redirect", () => {
         /^NEXT_REDIRECT;push;https:\/\/t\.me\/\+group;/
       )
     }
+    // counting isn't awaited by the redirect
+    await vi.waitFor(async () => {
+      const { rows } = await pool.query("SELECT clicks FROM url_daily_clicks")
+      expect(rows).toEqual([{ clicks: 2 }])
+    })
   })
 
   it("answers 404 for an upper-case namespace, an unknown namespace or code, and non-http targets", async () => {

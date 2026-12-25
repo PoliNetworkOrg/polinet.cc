@@ -22,12 +22,12 @@ describe("click days", () => {
   })
 
   it("shows a last click as a day, never as a time", () => {
-    const now = new Date(2026, 11, 25, 15, 30)
-    const day = (iso: string) => lastClickDay(new Date(iso), now)
+    const today = "2026-12-25"
+    const day = (iso: string) => lastClickDay(new Date(iso), today)
     expect(day("2026-12-25T00:00:00Z")).toBe("today")
     expect(day("2026-12-24T00:00:00Z")).toBe("yesterday")
     expect(day("2026-12-15T00:00:00Z")).toBe("10d ago")
     expect(day("2026-10-02T00:00:00Z")).toBe("2 Oct 2026")
-    expect(lastClickDay(null, now)).toBe("never")
+    expect(lastClickDay(null, today)).toBe("never")
   })
 })
