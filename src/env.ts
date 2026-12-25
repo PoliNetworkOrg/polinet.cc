@@ -25,13 +25,15 @@ export const env = createEnv({
     TIME_ZONE: z
       .string()
       .refine((timeZone) => {
+        // "CET" or "+02:00" can mean different days to Node and to Postgres
+        if (timeZone !== "UTC" && !timeZone.includes("/")) return false
         try {
           new Intl.DateTimeFormat("en", { timeZone })
           return true
         } catch {
           return false
         }
-      }, "Not an IANA time zone")
+      }, 'Not an IANA time zone such as "Europe/Rome", or "UTC"')
       .default("Europe/Rome")
       .describe("Where a day starts and ends, for the clicks counted per day"),
     DB_HOST: z.string().min(1),
