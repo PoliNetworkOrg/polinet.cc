@@ -71,9 +71,9 @@ describe("initDatabaseOrExit", () => {
       .spyOn(process, "exit")
       .mockImplementation((() => {}) as never)
     try {
-      query.mockResolvedValue({ rowCount: 0 })
+      query.mockResolvedValue({ rows: [{ last: null }] })
       await initDatabaseOrExit()
-      // init.sql, then one statement per column with nothing left to cut
+      // init.sql, then one statement per column of the empty tables
       expect(query).toHaveBeenCalledTimes(4)
       await vi.advanceTimersByTimeAsync(5 * 60_000)
       expect(query).toHaveBeenCalledTimes(7)

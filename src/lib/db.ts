@@ -48,21 +48,23 @@ export async function dropClickTimes(
   for (const [table, column] of CLICK_TIME_COLUMNS) {
     // timezone(z, t) is t AT TIME ZONE z, which pg-mem can't parse
     const hasTime = `date_trunc('day', timezone('UTC', ${column})) <> timezone('UTC', ${column})`
-    let updated: number
-    do {
+    const { rows } = await db.query(`SELECT max(id) AS last FROM ${table}`)
+    const last: number = rows[0].last ?? 0
+    // by ranges of ids, so that no batch reads the whole table
+    for (let from = 0; from < last; from += batchSize) {
       // skipping rows that are being written rules out deadlocks; the next
       // run gets the ones that keep a time
-      const result = await db.query(
+      await db.query(
         `UPDATE ${table}
          SET ${column} = timezone('UTC', date_trunc('day', timezone($1::text, ${column})))
-         WHERE id IN (
-           SELECT id FROM ${table} WHERE ${hasTime}
-           LIMIT $2 FOR UPDATE SKIP LOCKED
+         WHERE id > $2 AND id <= $3 AND id IN (
+           SELECT id FROM ${table}
+           WHERE id > $2 AND id <= $3 AND ${hasTime}
+           FOR UPDATE SKIP LOCKED
          )`,
-        [timeZone, batchSize]
+        [timeZone, from, from + batchSize]
       )
-      updated = result.rowCount ?? 0
-    } while (updated > 0)
+    }
   }
 }
 
