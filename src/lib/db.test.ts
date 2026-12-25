@@ -1,7 +1,16 @@
 import type { Pool } from "pg"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { newTestDb } from "@/test/pg-mem"
-import { dropClickTimes } from "./db"
+import { dropClickTimes, initDatabaseOrExit } from "./db"
+
+const query = vi.hoisted(() => vi.fn())
+
+// the pool of initDatabaseOrExit; dropClickTimes is given one of pg-mem's
+vi.mock("pg", () => ({
+  Pool: class {
+    query = query
+  },
+}))
 
 describe("dropClickTimes", () => {
   it("cuts stored last clicks to their day in the time zone, in batches", async () => {
@@ -50,5 +59,33 @@ describe("dropClickTimes", () => {
     // days are left alone, also where midnight UTC is the day before
     await dropClickTimes(pool, "America/New_York")
     expect(await stored()).toEqual(days)
+  })
+})
+
+describe("initDatabaseOrExit", () => {
+  it("cleans up again after the rollout, and survives a failure of that run", async () => {
+    vi.useFakeTimers()
+    const log = vi.spyOn(console, "log").mockImplementation(() => {})
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    const exit = vi
+      .spyOn(process, "exit")
+      .mockImplementation((() => {}) as never)
+    try {
+      query.mockResolvedValue({ rowCount: 0 })
+      await initDatabaseOrExit()
+      // init.sql, then one statement per column with nothing left to cut
+      expect(query).toHaveBeenCalledTimes(4)
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(query).toHaveBeenCalledTimes(7)
+
+      await initDatabaseOrExit()
+      query.mockRejectedValue(new Error("connection lost"))
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(error).toHaveBeenCalledTimes(1)
+      expect(exit).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      for (const spy of [log, error, exit]) spy.mockRestore()
+    }
   })
 })
