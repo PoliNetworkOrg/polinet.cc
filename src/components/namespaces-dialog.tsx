@@ -7,6 +7,10 @@ import {
   useForm,
 } from "@conform-to/react"
 import { getZodConstraint, parseWithZod } from "@conform-to/zod/v4"
+import {
+  createNamespaceSchema,
+  type NamespaceRecord,
+} from "@polinetwork/polinet.cc"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Copy, FolderTree, KeyRound, Lock, Trash2 } from "lucide-react"
 import { useActionState, useEffect, useRef, useState } from "react"
@@ -31,21 +35,14 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { createNamespace } from "@/lib/actions"
-import type {
-  CreatedServiceToken,
-  NamespaceRecord,
-  ServiceTokenSummary,
-} from "@/lib/schemas"
+import type { CreatedServiceToken, ServiceTokenSummary } from "@/lib/schemas"
 import {
   createServiceToken,
   listServiceTokens,
   revokeServiceToken,
 } from "@/lib/token-actions"
 import { copyToClipboard } from "@/lib/utils"
-import {
-  createNamespaceSchema,
-  createServiceTokenSchema,
-} from "@/lib/validations"
+import { createServiceTokenSchema } from "@/lib/validations"
 
 interface NamespacesDialogProps {
   open: boolean

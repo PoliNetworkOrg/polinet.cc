@@ -1,5 +1,6 @@
 "use client"
 
+import type { AliasStatsResult, UrlRecord } from "@polinetwork/polinet.cc"
 import { ArrowUpToLine, GitBranch, Trash2, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
@@ -9,7 +10,6 @@ import {
   promoteAlias,
   removeAlias,
 } from "@/lib/actions"
-import type { AliasStatsResult, UrlRecord } from "@/lib/schemas"
 import { relativeTime, shortPath } from "@/lib/utils"
 import { Button } from "./ui/button"
 import {

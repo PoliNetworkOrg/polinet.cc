@@ -1,6 +1,6 @@
+import { isHttpUrl } from "@polinetwork/polinet.cc"
 import { notFound, RedirectType, redirect } from "next/navigation"
 import { urlService } from "@/lib/url-service"
-import { isHttpUrl } from "@/lib/validations"
 
 interface Props {
   params: Promise<{

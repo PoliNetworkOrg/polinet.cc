@@ -1,7 +1,7 @@
+import { contract } from "@polinetwork/polinet.cc"
 import { generateOpenApi, type SchemaTransformerSync } from "@ts-rest/open-api"
 import { z } from "zod"
 import { env } from "@/env"
-import { contract } from "@/lib/contract"
 
 type SchemaObject = NonNullable<ReturnType<SchemaTransformerSync>>
 

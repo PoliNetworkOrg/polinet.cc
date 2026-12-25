@@ -2,6 +2,7 @@
 
 import { getFormProps, getInputProps, useForm } from "@conform-to/react"
 import { getZodConstraint, parseWithZod } from "@conform-to/zod/v4"
+import type { NamespaceRecord } from "@polinetwork/polinet.cc"
 import { X } from "lucide-react"
 import { nanoid } from "nanoid"
 import { useActionState, useCallback, useEffect, useRef, useState } from "react"
@@ -26,7 +27,6 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { createUrl } from "@/lib/actions"
-import type { NamespaceRecord } from "@/lib/schemas"
 import { getTagColor, shortPath } from "@/lib/utils"
 import { createUrlFormSchema } from "@/lib/validations"
 import { RandomText } from "./random-text"

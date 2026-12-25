@@ -2,22 +2,23 @@
 
 import type { SubmissionResult } from "@conform-to/react"
 import { parseWithZod } from "@conform-to/zod/v4"
+import {
+  type AliasStatsResult,
+  aliasSchema,
+  createNamespaceSchema,
+  type NamespaceRecord,
+  namespaceNameValidator,
+  type UrlRecord,
+} from "@polinetwork/polinet.cc"
 import { canRead, canWrite, getRole, isAuthEnabled } from "./auth"
 import { normalizeCode } from "./codes"
 import { namespaceService } from "./namespace-service"
-import type { AliasStatsResult, NamespaceRecord, UrlRecord } from "./schemas"
 import {
   CodeConflictError,
   NamespaceNotFoundError,
   urlService,
 } from "./url-service"
-import {
-  aliasSchema,
-  createNamespaceSchema,
-  createUrlFormSchema,
-  editUrlSchema,
-  namespaceNameValidator,
-} from "./validations"
+import { createUrlFormSchema, editUrlSchema } from "./validations"
 
 const FORBIDDEN = "You don't have permission to modify URLs"
 const MANAGED =

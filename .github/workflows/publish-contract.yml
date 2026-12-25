@@ -1,0 +1,60 @@
+# Publishes packages/contract through npm trusted publishing (OIDC): no npm
+# token is stored. See "Releasing" in packages/contract/README.md.
+name: Publish contract package
+
+on:
+  push:
+    tags: ["contract-v*"]
+
+concurrency:
+  group: publish-contract
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # npm trusted publishing
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    env:
+      SKIP_ENV_VALIDATION: "true"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check that the tag matches the package version
+        run: |
+          version="$(jq -r .version packages/contract/package.json)"
+          if [ "$GITHUB_REF_NAME" != "contract-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in packages/contract/package.json"
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24" # its npm supports trusted publishing
+          registry-url: "https://registry.npmjs.org"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check types
+        run: pnpm --filter @polinetwork/polinet.cc typecheck
+
+      - name: Run tests
+        run: pnpm test
+
+      # pnpm builds the package and applies `publishConfig`; only npm supports
+      # trusted publishing
+      - name: Pack
+        run: pnpm --dir packages/contract pack --out "$RUNNER_TEMP/contract.tgz"
+
+      - name: Publish
+        run: npm publish "$RUNNER_TEMP/contract.tgz" --access public

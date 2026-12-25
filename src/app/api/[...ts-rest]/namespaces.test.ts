@@ -1,6 +1,8 @@
+import { contract } from "@polinetwork/polinet.cc"
+import { initClient } from "@ts-rest/core"
 import { NextRequest } from "next/server"
 import type { Pool } from "pg"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { newTestDb } from "@/test/pg-mem"
 
 const SCHEMA_SQL = `
@@ -776,5 +778,71 @@ describe("request bodies", () => {
       tags: Array.from({ length: 51 }, (_, i) => `t${i}`),
     })
     expect(tooManyTags.status).toBe(400)
+  })
+})
+
+// how the backend uses the published package
+describe("typed client", () => {
+  async function client(token: string) {
+    const route = await import("./route")
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+      route[init.method as "GET" | "POST" | "PUT" | "DELETE"](
+        new NextRequest(url, { ...init, signal: init.signal ?? undefined })
+      )
+    )
+    return initClient(contract, {
+      baseUrl: "http://localhost/api",
+      baseHeaders: { authorization: `Bearer ${token}` },
+      validateResponse: true,
+    })
+  }
+
+  beforeEach(async () => {
+    await pool.query("INSERT INTO namespaces (name) VALUES ('g')")
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("upserts, lists, syncs and deletes with a service token", async () => {
+    const api = await client(await serviceToken("g"))
+    const params = { namespace: "g", shortCode: "abc01" }
+
+    const created = await api.upsertNamespacedUrl({
+      params,
+      body: { url: "https://t.me/+one", tags: ["telegram"] },
+    })
+    expect(created.status).toBe(201)
+    if (created.status !== 201) return
+    expect(created.body.short_code).toBe("ABC01")
+    // JSON carries strings: `validateResponse` makes them what the types say
+    expect(created.body.created_at).toBeInstanceOf(Date)
+
+    const list = await api.getNamespacedUrls({ params: { namespace: "g" } })
+    expect(list.status === 200 && list.body.pagination.total).toBe(1)
+
+    // answers without a body must not make the client throw
+    const deleted = await api.deleteNamespacedUrl({ params })
+    expect(deleted.status).toBe(204)
+    expect(deleted.headers.get("content-type")).toBeNull()
+
+    const synced = await api.syncNamespace({
+      params: { namespace: "g" },
+      body: { urls: [{ shortCode: "ABC02", url: "https://t.me/+two" }] },
+    })
+    expect(synced).toMatchObject({ status: 200, body: { created: 1 } })
+  })
+
+  it("returns errors as typed responses", async () => {
+    const api = await client("pns_wrong")
+    const denied = await api.upsertNamespacedUrl({
+      params: { namespace: "g", shortCode: "ABC01" },
+      body: { url: "https://t.me/+one" },
+    })
+    expect(denied.status).toBe(401)
+    expect(denied.status === 401 && denied.body.error).toEqual(
+      expect.any(String)
+    )
   })
 })

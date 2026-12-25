@@ -1,7 +1,7 @@
+import type { UrlRecord } from "@polinetwork/polinet.cc"
 import { type ClassValue, clsx } from "clsx"
 import { toast } from "sonner"
 import { twMerge } from "tailwind-merge"
-import type { UrlRecord } from "./schemas"
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))

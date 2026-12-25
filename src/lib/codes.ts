@@ -3,9 +3,6 @@
  * server imports.
  */
 
-/** Namespace names, the first segment of `/<namespace>/<code>`. */
-export const NAMESPACE_NAME_PATTERN = /^[a-z0-9]{1,8}$/
-
 /**
  * First path segments the app serves itself. A root code or a namespace with
  * one of these names would be shadowed by the route, or shadow it.
