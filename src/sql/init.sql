@@ -37,7 +37,8 @@ CREATE INDEX IF NOT EXISTS idx_url_tags_tag_name ON url_tags(tag_name);
 
 -- last_clicked_at is the day of the last click on any route,
 -- primary_last_clicked_at of the last one on the primary code: midnight UTC of
--- that day, never the time of a click. Clicks on aliases that were removed stay in
+-- that day, never the time of a click (dropClickTimes in src/lib/db.ts cuts the
+-- times stored by earlier releases). Clicks on aliases that were removed stay in
 -- click_count and are tallied in removed_alias_click_count, so they aren't
 -- mistaken for clicks on the primary code.
 --
@@ -110,16 +111,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_root_alias_code ON url_aliases(ali
 CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_namespace_alias_code ON url_aliases(namespace, alias_code) WHERE namespace IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_alias_code ON url_aliases(alias_code);
-
--- The first time only, before url_daily_clicks exists: earlier releases stored
--- the time of the last click, of which only the day is kept.
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'url_daily_clicks') THEN
-    UPDATE urls SET last_clicked_at = date_trunc('day', last_clicked_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', primary_last_clicked_at = date_trunc('day', primary_last_clicked_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' WHERE last_clicked_at IS NOT NULL;
-    UPDATE url_aliases SET last_clicked_at = date_trunc('day', last_clicked_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' WHERE last_clicked_at IS NOT NULL;
-  END IF;
-END $$;
 
 -- Anonymous clicks per day, over the primary code and every alias. Only the
 -- total: nothing about the visitor, nor the time, may be added here. The day
