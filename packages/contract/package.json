@@ -1,6 +1,6 @@
 {
   "name": "@polinetwork/polinet.cc",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ts-rest contract and zod schemas of the polinet.cc URL shortener API",
   "keywords": [
     "polinetwork",
