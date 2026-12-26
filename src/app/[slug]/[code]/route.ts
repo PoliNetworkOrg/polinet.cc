@@ -1,5 +1,5 @@
 import { isHttpUrl, NAMESPACE_NAME_PATTERN } from "@polinetwork/polinet.cc"
-import { urlService } from "@/lib/url-service"
+import { type ClickTarget, urlService } from "@/lib/url-service"
 import { NOT_FOUND_HTML } from "./not-found-html"
 
 interface Context {
@@ -40,7 +40,14 @@ export async function GET(_request: Request, { params }: Context) {
   // Postgres fails on NUL, and a 500 would not look like the other misses
   if (code.includes("\0")) return notFound()
 
-  const target = await urlService.resolveClickTarget(code, namespace)
+  let target: ClickTarget | null
+  try {
+    target = await urlService.resolveClickTarget(code, namespace)
+  } catch (error) {
+    // Next.js would answer without the headers
+    console.error(error)
+    return new Response(null, { status: 500, headers: PROTECTED_HEADERS })
+  }
   if (!target || !isHttpUrl(target.originalUrl)) return notFound()
 
   urlService.recordClick(target).catch(console.error)
@@ -66,4 +73,11 @@ function methodNotAllowed(): Response {
   })
 }
 
-export { methodNotAllowed as HEAD, methodNotAllowed as OPTIONS }
+export {
+  methodNotAllowed as DELETE,
+  methodNotAllowed as HEAD,
+  methodNotAllowed as OPTIONS,
+  methodNotAllowed as PATCH,
+  methodNotAllowed as POST,
+  methodNotAllowed as PUT,
+}

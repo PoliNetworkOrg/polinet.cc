@@ -2,17 +2,12 @@ import type { Pool } from "pg"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { newTestDb } from "@/test/pg-mem"
 
+// no api_tokens: robots.txt must work without reading them
 const SCHEMA_SQL = `
   CREATE TABLE namespaces (
     name VARCHAR(8) PRIMARY KEY,
     description TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-  );
-
-  CREATE TABLE api_tokens (
-    id SERIAL PRIMARY KEY,
-    kind VARCHAR(10) NOT NULL DEFAULT 'personal',
-    namespace VARCHAR(8) REFERENCES namespaces(name)
   );
 `
 

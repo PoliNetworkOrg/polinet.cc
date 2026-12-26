@@ -60,7 +60,7 @@ const PROTECTED_HEADERS = {
 /** `/<slug>/<code>`, as a browser that identifies itself would ask for it. */
 async function get(slug: string, code: string): Promise<Response> {
   const { GET } = await import("./route")
-  const request = new Request(`https://polinet.cc/${slug}/${code}`, {
+  const request = new Request(`http://localhost/${slug}/${code}`, {
     headers: {
       "User-Agent": "test-agent",
       "X-Forwarded-For": "192.0.2.1",
@@ -139,13 +139,35 @@ describe("namespaced redirect", () => {
 
   it("answers GET only: HEAD says nothing about the code", async () => {
     const route = await import("./route")
-    for (const handler of [route.HEAD, route.OPTIONS]) {
+    for (const handler of [
+      route.HEAD,
+      route.OPTIONS,
+      route.POST,
+      route.PUT,
+      route.PATCH,
+      route.DELETE,
+    ]) {
       expect(await dump(handler())).toEqual({
         status: 405,
         headers: { ...PROTECTED_HEADERS, allow: "GET" },
         body: "",
       })
     }
+  })
+
+  it("keeps the headers when the lookup fails, and doesn't pass it off as a miss", async () => {
+    const { urlService } = await import("@/lib/url-service")
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    vi.spyOn(urlService, "resolveClickTarget").mockRejectedValueOnce(
+      new Error("no database")
+    )
+    expect(await dump(await get("g", "ABC01"))).toEqual({
+      status: 500,
+      headers: PROTECTED_HEADERS,
+      body: "",
+    })
+    expect(logged).toHaveBeenCalledOnce()
+    logged.mockRestore()
   })
 
   it("changes only the counters and the last-click days", async () => {

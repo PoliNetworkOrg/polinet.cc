@@ -6,12 +6,12 @@ export const dynamic = "force-dynamic"
 
 /** Keeps crawlers out of every namespace; root links stay open to them. */
 export default async function robots(): Promise<MetadataRoute.Robots> {
-  const namespaces = await namespaceService.listNamespaces()
+  const names = await namespaceService.listNames()
   return {
     rules: {
       userAgent: "*",
       // with the slash, or `/g` would cover root codes such as `/guide` too
-      disallow: namespaces.map(({ name }) => `/${name}/`),
+      disallow: names.map((name) => `/${name}/`),
     },
   }
 }
