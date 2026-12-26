@@ -1,7 +1,7 @@
+import { contract } from "@polinetwork/polinet.cc"
 import { generateOpenApi, type SchemaTransformerSync } from "@ts-rest/open-api"
 import { z } from "zod"
 import { env } from "@/env"
-import { contract } from "@/lib/contract"
 
 type SchemaObject = NonNullable<ReturnType<SchemaTransformerSync>>
 
@@ -21,6 +21,10 @@ const zodSchemaTransformer: SchemaTransformerSync = ({ schema, type }) => {
       if (zodSchema._zod.def.type === "date") {
         jsonSchema.type = "string"
         jsonSchema.format = "date-time"
+      }
+      // Zod leaves out the default of inputs that are transformed
+      if (zodSchema._zod.def.type === "default") {
+        jsonSchema.default ??= zodSchema._zod.def.defaultValue
       }
       // Zod closes output objects, which would make strict clients reject
       // responses as soon as a field is added: keep them open as before

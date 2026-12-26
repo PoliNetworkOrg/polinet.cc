@@ -1,5 +1,5 @@
 import { initContract } from "@ts-rest/core"
-import z from "zod"
+import { z } from "zod"
 import {
   AliasStatsResult,
   GetUrlsQueryParams,
@@ -7,7 +7,7 @@ import {
   PaginatedUrlsResponse,
   SyncResult,
   URLRecord,
-} from "./schemas"
+} from "./schemas.ts"
 import {
   aliasSchema,
   createNamespaceSchema,
@@ -19,7 +19,7 @@ import {
   tagSchema,
   updateUrlSchema,
   upsertNamespacedUrlSchema,
-} from "./validations"
+} from "./validations.ts"
 
 const c = initContract()
 
@@ -47,6 +47,8 @@ const NAMESPACE_READ_DESCRIPTION =
 const NAMESPACE_WRITE_DESCRIPTION =
   "Requires a service token of this namespace, or an admin API token when no service token manages the namespace."
 
+// Responses without a body are `c.noBody()`, never `z.void()`: that would be
+// served as JSON with an empty body, which ts-rest's client fails to parse.
 export const contract = c.router(
   {
     getAllUrls: {
@@ -98,7 +100,7 @@ export const contract = c.router(
       method: "DELETE",
       path: "/urls/:shortCode",
       responses: {
-        204: z.void(),
+        204: c.noBody(),
         403: APIError,
         404: APIError,
       },
@@ -110,7 +112,7 @@ export const contract = c.router(
       path: "/urls/:shortCode/aliases",
       body: aliasSchema,
       responses: {
-        201: z.void(),
+        201: c.noBody(),
         400: APIError,
         403: APIError,
         404: APIError,
@@ -122,7 +124,7 @@ export const contract = c.router(
       method: "DELETE",
       path: "/urls/:shortCode/aliases/:aliasCode",
       responses: {
-        204: z.void(),
+        204: c.noBody(),
         403: APIError,
         404: APIError,
       },
@@ -175,7 +177,7 @@ export const contract = c.router(
       path: "/urls/:shortCode/tags",
       body: tagSchema,
       responses: {
-        201: z.void(),
+        201: c.noBody(),
         403: APIError,
         404: APIError,
       },
@@ -186,7 +188,7 @@ export const contract = c.router(
       method: "DELETE",
       path: "/urls/:shortCode/tags/:tagName",
       responses: {
-        204: z.void(),
+        204: c.noBody(),
         403: APIError,
         404: APIError,
       },
@@ -273,7 +275,7 @@ export const contract = c.router(
       pathParams: namespacedUrlPathParams,
       body: c.noBody(),
       responses: {
-        204: z.void(),
+        204: c.noBody(),
         403: APIError,
         404: APIError,
       },

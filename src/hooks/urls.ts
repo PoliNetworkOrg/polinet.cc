@@ -1,11 +1,11 @@
-import { useQuery } from "@tanstack/react-query"
-import { toast } from "sonner"
-import { z } from "zod"
 import {
   NamespaceRecord,
   PaginatedUrlsResponse,
   type UrlsQueryParams,
-} from "@/lib/schemas"
+} from "@polinetwork/polinet.cc"
+import { useQuery } from "@tanstack/react-query"
+import { toast } from "sonner"
+import { z } from "zod"
 
 /**
  * The REST API is authenticated via `Authorization: Bearer <token>`. The

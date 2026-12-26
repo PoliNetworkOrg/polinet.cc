@@ -1,3 +1,13 @@
+import {
+  type AliasRecord,
+  type AliasStatsResult,
+  type GetUrlsQueryParams,
+  type PaginatedUrlsResponse,
+  type SyncResult,
+  URLRecord,
+  URLRecords,
+  type UrlRecord,
+} from "@polinetwork/polinet.cc"
 import { nanoid } from "nanoid"
 import type { PoolClient } from "pg"
 import {
@@ -8,16 +18,6 @@ import {
 } from "./code-locks"
 import { isReservedName, normalizeCode } from "./codes"
 import { getPool } from "./db"
-import {
-  type AliasRecord,
-  type AliasStatsResult,
-  type GetUrlsQueryParams,
-  type PaginatedUrlsResponse,
-  type SyncResult,
-  URLRecord,
-  URLRecords,
-  type UrlRecord,
-} from "./schemas"
 
 /** A code is taken or reserved: the caller's fault, shown to them as is. */
 export class CodeConflictError extends Error {

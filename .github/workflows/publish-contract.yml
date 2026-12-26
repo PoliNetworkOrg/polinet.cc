@@ -1,0 +1,101 @@
+# Publishes packages/contract through npm trusted publishing (OIDC): no npm
+# token is stored. See "Releasing" in packages/contract/README.md.
+name: Publish contract package
+
+on:
+  push:
+    tags: ["contract-v*"]
+
+concurrency:
+  group: publish-contract
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    name: Test and pack
+    runs-on: ubuntu-latest
+    env:
+      SKIP_ENV_VALIDATION: "true"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # to look for the tagged commit on main
+
+      - name: Check that the tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME points to a commit that is not on main"
+            exit 1
+          fi
+
+      - name: Check that the tag matches the package version
+        run: |
+          version="$(jq -r .version packages/contract/package.json)"
+          if [ "$GITHUB_REF_NAME" != "contract-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in packages/contract/package.json"
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check types
+        run: pnpm --filter @polinetwork/polinet.cc typecheck
+
+      - name: Run tests
+        run: pnpm test
+
+      # pnpm builds the package and applies `publishConfig`; only npm supports
+      # trusted publishing
+      - name: Pack
+        run: pnpm --dir packages/contract pack --out "$RUNNER_TEMP/contract.tgz"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: contract
+          path: ${{ runner.temp }}/contract.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # On its own, so that dependencies and tests never run with the permission to
+  # publish
+  publish:
+    name: Publish to npm
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # npm trusted publishing
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24" # its npm supports trusted publishing
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download the package
+        uses: actions/download-artifact@v4
+        with:
+          name: contract
+
+      # npm refuses a prerelease without a tag, which also keeps it off `latest`
+      - name: Publish
+        run: |
+          case "$GITHUB_REF_NAME" in
+            contract-v*-*) dist_tag=next ;;
+            *) dist_tag=latest ;;
+          esac
+          npm publish ./contract.tgz --access public --tag "$dist_tag"
