@@ -60,4 +60,4 @@ there, and they are published to npm as `@polinetwork/polinet.cc` for other serv
 
 ## License
 
-MIT
+[GPL-3.0](LICENSE)
