@@ -9,7 +9,9 @@ describe("GetUrlsQueryParams", () => {
     [undefined, false],
     ["true", true],
     ["1", true],
-  ])("reads customOnly=%s as %s", (customOnly, expected) => {
+    [["false"], true],
+    [Object.create(null), true],
+  ])("reads customOnly=%j as %s", (customOnly, expected) => {
     const query = { customOnly } as Record<string, unknown>
     expect(GetUrlsQueryParams.parse(query).customOnly).toBe(expected)
   })

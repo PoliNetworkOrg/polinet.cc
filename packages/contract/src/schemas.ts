@@ -70,7 +70,7 @@ export const PaginatedUrlsResponse = z.object({
 // Query strings carry text, and `z.coerce.boolean()` alone reads "false" as
 // true. Any other value keeps the meaning it always had.
 const queryBoolean = z.preprocess(
-  (value) => (["false", "0"].includes(String(value)) ? false : value),
+  (value) => (value === "false" || value === "0" ? false : value),
   z.coerce.boolean()
 )
 
