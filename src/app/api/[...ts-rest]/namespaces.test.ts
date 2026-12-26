@@ -42,6 +42,13 @@ const SCHEMA_SQL = `
   CREATE UNIQUE INDEX idx_urls_namespace_short_code ON urls(namespace, short_code);
   CREATE UNIQUE INDEX idx_aliases_namespace_alias_code ON url_aliases(namespace, alias_code);
 
+  CREATE TABLE url_daily_clicks (
+    url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
+    day DATE NOT NULL,
+    clicks INTEGER NOT NULL,
+    PRIMARY KEY (url_id, day)
+  );
+
   CREATE TABLE url_tags (
     url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
     tag_name VARCHAR(50) NOT NULL,
@@ -778,6 +785,75 @@ describe("request bodies", () => {
       tags: Array.from({ length: 51 }, (_, i) => `t${i}`),
     })
     expect(tooManyTags.status).toBe(400)
+  })
+})
+
+describe("/namespaces/:namespace/clicks", () => {
+  beforeEach(async () => {
+    await pool.query("INSERT INTO namespaces (name) VALUES ('g'), ('x')")
+    await pool.query(`
+      INSERT INTO urls (id, original_url, short_code, namespace) VALUES
+        (101, 'https://t.me/+one', 'ABC01', 'g'),
+        (102, 'https://t.me/+two', 'ABC02', 'g'),
+        (103, 'https://x.org', 'ABC01', 'x'),
+        (104, 'https://root.org', 'root', NULL)`)
+    await pool.query(`
+      INSERT INTO url_daily_clicks (url_id, day, clicks) VALUES
+        (101, '2026-12-23', 9), (101, '2026-12-24', 4), (101, '2026-12-25', 1),
+        (102, '2026-12-24', 2), (103, '2026-12-24', 7), (104, '2026-12-24', 8)`)
+  })
+
+  const path = (from: string, to: string, namespace = "g") =>
+    `/namespaces/${namespace}/clicks?from=${from}&to=${to}`
+
+  it("returns the namespace's clicks per link and day, both ends included", async () => {
+    const service = await serviceToken("g")
+    const response = await call(
+      "GET",
+      path("2026-12-24", "2026-12-25"),
+      service
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual([
+      { short_code: "ABC01", day: "2026-12-24", clicks: 4 },
+      { short_code: "ABC02", day: "2026-12-24", clicks: 2 },
+      { short_code: "ABC01", day: "2026-12-25", clicks: 1 },
+    ])
+    const empty = await call("GET", path("2026-12-01", "2026-12-01"), service)
+    expect(await empty.json()).toEqual([])
+  })
+
+  it("rejects missing, invalid, reversed and too long ranges", async () => {
+    const service = await serviceToken("g")
+    for (const bad of [
+      "/namespaces/g/clicks",
+      "/namespaces/g/clicks?from=2026-12-24",
+      path("2026-02-30", "2026-03-01"),
+      path("24-12-2026", "2026-12-24"),
+      path("2026-12-25", "2026-12-24"),
+      path("2026-09-24", "2026-12-25"),
+    ]) {
+      const response = await call("GET", bad, service)
+      expect(response.status).toBe(400)
+      expect(
+        contract.getNamespacedDailyClicks.responses[400].safeParse(
+          await response.json()
+        ).success
+      ).toBe(true)
+    }
+    const longest = await call("GET", path("2026-09-25", "2026-12-25"), service)
+    expect(longest.status).toBe(200)
+  })
+
+  it("needs a reader's token or the namespace's own", async () => {
+    const { viewer } = await tokens()
+    const other = await serviceToken("x")
+    const day = path("2026-12-24", "2026-12-24")
+    expect((await call("GET", day)).status).toBe(401)
+    expect((await call("GET", day, other)).status).toBe(403)
+    expect((await call("GET", day, viewer)).status).toBe(200)
+    const missing = path("2026-12-24", "2026-12-24", "nope")
+    expect((await call("GET", missing, viewer)).status).toBe(404)
   })
 })
 

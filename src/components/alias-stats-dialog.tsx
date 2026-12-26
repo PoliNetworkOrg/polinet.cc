@@ -10,7 +10,9 @@ import {
   promoteAlias,
   removeAlias,
 } from "@/lib/actions"
-import { relativeTime, shortPath } from "@/lib/utils"
+import { calendarDay, lastClickDay } from "@/lib/click-days"
+import { shortPath } from "@/lib/utils"
+import { DailyClicksChart } from "./daily-clicks-chart"
 import { Button } from "./ui/button"
 import {
   Dialog,
@@ -78,6 +80,10 @@ export function AliasStatsDialog({
   }, [open, url?.id])
 
   if (!url) return null
+
+  // the server's today: the browser may be in another time zone
+  const today =
+    stats?.dailyClicks?.at(-1)?.day ?? calendarDay(new Date(), "UTC")
 
   const handleAdd = async () => {
     const trimmed = aliasInput.trim()
@@ -202,7 +208,7 @@ export function AliasStatsDialog({
                 {stats.urlClickCount} clicks
               </span>
               <span className="w-24 text-right text-xs text-muted-foreground">
-                {relativeTime(stats.urlLastClickedAt)}
+                {lastClickDay(stats.urlLastClickedAt, today)}
               </span>
             </div>
             {stats.removedAliasClickCount > 0 && (
@@ -231,7 +237,7 @@ export function AliasStatsDialog({
                     {a.click_count} clicks
                   </span>
                   <span className="w-24 text-right text-xs text-muted-foreground">
-                    {relativeTime(a.last_clicked_at)}
+                    {lastClickDay(a.last_clicked_at, today)}
                   </span>
                   {canModify && (
                     <>
@@ -265,6 +271,10 @@ export function AliasStatsDialog({
               ))
             )}
           </div>
+        )}
+
+        {!loading && stats?.dailyClicks && (
+          <DailyClicksChart days={stats.dailyClicks} />
         )}
 
         <DialogFooter>

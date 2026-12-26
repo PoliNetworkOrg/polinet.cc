@@ -22,6 +22,20 @@ export const env = createEnv({
       .describe(
         "This is the domain to use as shortener. API available at /api and Admin dashboard at /admin"
       ),
+    TIME_ZONE: z
+      .string()
+      .refine((timeZone) => {
+        // "CET" or "+02:00" can mean different days to Node and to Postgres
+        if (timeZone !== "UTC" && !timeZone.includes("/")) return false
+        try {
+          new Intl.DateTimeFormat("en", { timeZone })
+          return true
+        } catch {
+          return false
+        }
+      }, 'Not an IANA time zone such as "Europe/Rome", or "UTC"')
+      .default("Europe/Rome")
+      .describe("Where a day starts and ends, for the clicks counted per day"),
     DB_HOST: z.string().min(1),
     DB_PORT: z.coerce.number().min(1).max(65535).default(5432),
     DB_USER: z.string().min(1),
@@ -45,6 +59,7 @@ export const env = createEnv({
   runtimeEnv: {
     PORT: process.env.PORT,
     DOMAIN: process.env.DOMAIN,
+    TIME_ZONE: process.env.TIME_ZONE,
     OIDC_URL: process.env.OIDC_URL,
     OIDC_CLIENT_ID: process.env.OIDC_CLIENT_ID,
     OIDC_SCOPE: process.env.OIDC_SCOPE,

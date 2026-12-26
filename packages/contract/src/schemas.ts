@@ -1,5 +1,8 @@
 import { z } from "zod"
 
+const LAST_CLICK_DESCRIPTION =
+  "The day of the last click, as midnight UTC of that day: its time isn't stored."
+
 export const URLRecord = z.object({
   id: z.coerce.number(),
   is_custom: z.boolean(),
@@ -18,7 +21,12 @@ export const URLRecord = z.object({
   created_at: z.coerce.date(),
   updated_at: z.coerce.date(),
   click_count: z.number().int().nonnegative(),
-  last_clicked_at: z.coerce.date().nullable().optional().default(null),
+  last_clicked_at: z.coerce
+    .date()
+    .nullable()
+    .optional()
+    .default(null)
+    .describe(LAST_CLICK_DESCRIPTION),
   aliases: z.array(z.string()).optional().default([]),
 })
 export const URLRecords = z.array(URLRecord)
@@ -43,17 +51,58 @@ export const AliasRecord = z.object({
   url_id: z.coerce.number(),
   alias_code: z.string().max(25),
   click_count: z.number().int().nonnegative(),
-  last_clicked_at: z.coerce.date().nullable(),
+  last_clicked_at: z.coerce.date().nullable().describe(LAST_CLICK_DESCRIPTION),
   created_at: z.coerce.date(),
 })
 export type AliasRecord = z.infer<typeof AliasRecord>
 
+/** Clicks on a link in one day, over its primary code and every alias. */
+export const DailyClicks = z.object({
+  day: z.iso.date(),
+  clicks: z.number().int().nonnegative(),
+})
+export type DailyClicks = z.infer<typeof DailyClicks>
+
+export const NamespaceDailyClicks = z.array(
+  DailyClicks.extend({ short_code: z.string().max(25) })
+)
+export type NamespaceDailyClicks = z.infer<typeof NamespaceDailyClicks>
+
+/** The longest range one request for daily clicks may ask for. */
+export const MAX_CLICK_DAYS = 92
+
+/** Days from `from` to `to`, both included; below 1 when `to` comes first. */
+const daysBetween = (from: string, to: string) =>
+  (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1
+
+export const GetDailyClicksQueryParams = z
+  .object({
+    from: z.iso.date().describe("The first day, included."),
+    to: z.iso
+      .date()
+      .describe(
+        `The last day, included: at most ${MAX_CLICK_DAYS} days in all.`
+      ),
+  })
+  .refine(({ from, to }) => daysBetween(from, to) >= 1, {
+    message: "`to` comes before `from`",
+    path: ["to"],
+  })
+  .refine(({ from, to }) => daysBetween(from, to) <= MAX_CLICK_DAYS, {
+    message: `At most ${MAX_CLICK_DAYS} days`,
+    path: ["to"],
+  })
+
 export const AliasStatsResult = z.object({
   urlClickCount: z.number().int().nonnegative(),
-  urlLastClickedAt: z.coerce.date().nullable(),
+  urlLastClickedAt: z.coerce.date().nullable().describe(LAST_CLICK_DESCRIPTION),
   /** clicks on aliases that have since been removed */
   removedAliasClickCount: z.number().int().nonnegative(),
   aliases: z.array(AliasRecord),
+  dailyClicks: z
+    .array(DailyClicks)
+    .optional()
+    .describe("Every one of the last 30 days, today included, oldest first."),
 })
 export type AliasStatsResult = z.infer<typeof AliasStatsResult>
 
