@@ -9,7 +9,8 @@ database.
 
 | Path | What lives there |
 | --- | --- |
-| `src/app/[slug]/`, `src/app/[slug]/[code]/` | The public redirects: root codes at `/<code>`, namespaced ones at `/<namespace>/<code>` (one slug name per level is a Next.js rule) |
+| `src/app/[slug]/`, `src/app/[slug]/[code]/` | The public redirects: root codes at `/<code>`, namespaced ones at `/<namespace>/<code>` (one slug name per level is a Next.js rule). The namespaced one is a route handler, for full control of status and headers |
+| `src/app/robots.ts` | `robots.txt`, disallowing every registered namespace |
 | `src/app/api/[...ts-rest]/route.ts` | REST handlers implementing the contract, with per-endpoint authorization |
 | `src/app/admin/`, `src/components/` | Dashboard (server page plus client components); `src/components/ui/` is shadcn output |
 | `src/app/auth/`, `src/app/session/` | OIDC login, callback, logout |
@@ -83,6 +84,9 @@ The published image (`ghcr.io/polinetworkorg/polinet.cc`) must work for any depl
 
 - Redirect targets are `http:` or `https:` URLs only.
 - The redirect never waits on bookkeeping: click counting is fire-and-forget and must not be able to fail it.
+- Namespaced links are protected: every answer of `/<namespace>/<code>` carries `Cache-Control: private, no-store`,
+  `X-Robots-Tag: noindex, nofollow` and `Referrer-Policy: no-referrer`, every miss is the same 404, and anything but `GET`
+  is a 405 that doesn't depend on the code. No unauthenticated endpoint may expose their destinations.
 - Never log or store API tokens (only their SHA-256 hash and display prefix), session contents, IP addresses or user
   agents.
 - Clicks are anonymous totals: one count per link and day (`url_daily_clicks`, days in `TIME_ZONE`) and the day of the last
