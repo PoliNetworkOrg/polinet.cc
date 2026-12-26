@@ -12,11 +12,10 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write # npm trusted publishing
 
 jobs:
-  publish:
-    name: Publish to npm
+  pack:
+    name: Test and pack
     runs-on: ubuntu-latest
     env:
       SKIP_ENV_VALIDATION: "true"
@@ -47,8 +46,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "24" # its npm supports trusted publishing
-          registry-url: "https://registry.npmjs.org"
+          node-version: "24"
           cache: "pnpm"
 
       - name: Install dependencies
@@ -65,6 +63,34 @@ jobs:
       - name: Pack
         run: pnpm --dir packages/contract pack --out "$RUNNER_TEMP/contract.tgz"
 
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: contract
+          path: ${{ runner.temp }}/contract.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # On its own, so that dependencies and tests never run with the permission to
+  # publish
+  publish:
+    name: Publish to npm
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # npm trusted publishing
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24" # its npm supports trusted publishing
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download the package
+        uses: actions/download-artifact@v4
+        with:
+          name: contract
+
       # npm refuses a prerelease without a tag, which also keeps it off `latest`
       - name: Publish
         run: |
@@ -72,4 +98,4 @@ jobs:
             contract-v*-*) dist_tag=next ;;
             *) dist_tag=latest ;;
           esac
-          npm publish "$RUNNER_TEMP/contract.tgz" --access public --tag "$dist_tag"
+          npm publish ./contract.tgz --access public --tag "$dist_tag"
