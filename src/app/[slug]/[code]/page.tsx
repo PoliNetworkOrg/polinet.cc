@@ -1,7 +1,6 @@
+import { isHttpUrl, NAMESPACE_NAME_PATTERN } from "@polinetwork/polinet.cc"
 import { notFound, RedirectType, redirect } from "next/navigation"
-import { NAMESPACE_NAME_PATTERN } from "@/lib/codes"
 import { urlService } from "@/lib/url-service"
-import { isHttpUrl } from "@/lib/validations"
 
 interface Props {
   params: Promise<{

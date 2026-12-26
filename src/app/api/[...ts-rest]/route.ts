@@ -1,3 +1,4 @@
+import { contract } from "@polinetwork/polinet.cc"
 import { createNextHandler } from "@ts-rest/serverless/next"
 import { NextRequest } from "next/server"
 import {
@@ -7,7 +8,6 @@ import {
   UNAUTHENTICATED,
 } from "@/lib/api-auth"
 import { canRead, canWrite } from "@/lib/auth"
-import { contract } from "@/lib/contract"
 import { namespaceService } from "@/lib/namespace-service"
 import {
   CodeConflictError,

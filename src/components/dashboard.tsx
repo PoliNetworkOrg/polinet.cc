@@ -1,6 +1,7 @@
 "use client"
 
 import { SiGithub as Github } from "@icons-pack/react-simple-icons"
+import type { UrlRecord, UrlsQueryParams } from "@polinetwork/polinet.cc"
 import { useQueryClient } from "@tanstack/react-query"
 import {
   FileCodeCorner,
@@ -52,7 +53,6 @@ import {
 } from "@/hooks/urls"
 import { deleteUrl } from "@/lib/actions"
 import type { Role } from "@/lib/auth"
-import type { UrlRecord, UrlsQueryParams } from "@/lib/schemas"
 import { copyToClipboard, getTagColor, makeShortUrl } from "@/lib/utils"
 import { AliasStatsDialog } from "./alias-stats-dialog"
 import { CreateUrlDialog } from "./create-url-dialog"

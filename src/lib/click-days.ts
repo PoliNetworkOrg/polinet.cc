@@ -3,9 +3,6 @@ const DAY_MS = 86_400_000
 /** How many days `getAliasStats` returns, today included. */
 export const STATS_DAYS = 30
 
-/** The longest range one request for daily clicks may ask for. */
-export const MAX_CLICK_DAYS = 92
-
 /** The calendar day of `date` in `timeZone`, as "2026-12-25". */
 export function calendarDay(date: Date, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en", {

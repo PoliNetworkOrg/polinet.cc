@@ -13,8 +13,8 @@ database.
 | `src/app/api/[...ts-rest]/route.ts` | REST handlers implementing the contract, with per-endpoint authorization |
 | `src/app/admin/`, `src/components/` | Dashboard (server page plus client components); `src/components/ui/` is shadcn output |
 | `src/app/auth/`, `src/app/session/` | OIDC login, callback, logout |
-| `src/lib/contract.ts` | ts-rest contract: the single source of truth for the API |
-| `src/lib/schemas.ts`, `src/lib/validations.ts` | zod schemas for records and inputs, shared by API, server actions and forms |
+| `packages/contract/` | Published to npm as `@polinetwork/polinet.cc`: the ts-rest contract (`src/contract.ts`), the single source of truth for the API, with its zod schemas for records (`src/schemas.ts`) and inputs (`src/validations.ts`) |
+| `src/lib/schemas.ts`, `src/lib/validations.ts` | zod schemas only the dashboard uses (API tokens, forms), built on the contract's |
 | `src/lib/url-service.ts`, `src/lib/namespace-service.ts`, `src/lib/api-tokens.ts` | All database access, one service class per concern |
 | `src/lib/codes.ts`, `src/lib/code-locks.ts` | Reserved names, code normalisation and the advisory locks every code claim takes |
 | `src/lib/auth.ts` | OIDC config, session, role mapping (`admin` writes, `viewer` reads) |
@@ -31,6 +31,7 @@ pnpm dev          # http://localhost:6111
 pnpm check        # Biome lint and format check (pnpm check:fix to apply)
 pnpm test         # Vitest, database tests run on pg-mem
 pnpm build        # next build, also the type check
+pnpm --filter @polinetwork/polinet.cc typecheck   # the contract package on its own
 ```
 
 `pnpm dev` needs a PostgreSQL database (`DB_HOST`, `DB_USER`, `DB_PASS`, optionally `DB_PORT`, `DB_NAME`, or a single
@@ -53,12 +54,17 @@ The published image (`ghcr.io/polinetworkorg/polinet.cc`) must work for any depl
 
 ### API
 
-- Change the contract first (`src/lib/contract.ts`), then the handler, then the dashboard if it uses it. Every endpoint
-  declares its success and error responses (`{ error: string }`) and a description saying which role it needs.
+- Change the contract first (`packages/contract/src/contract.ts`), then the handler, then the dashboard if it uses it.
+  Every endpoint declares its success and error responses (`{ error: string }`) and a description saying which role it
+  needs.
 - Every handler calls `authorize(headers, canRead | canWrite)`, or `authorizeNamespace(headers, namespace, "read" |
   "write")` for namespace endpoints, before doing anything. Service tokens only pass the latter, for their own namespace;
   personal tokens can't write into a managed namespace (one that has a service token). Server actions check the role
   themselves too: hiding a button is not authorization.
+- Declare responses without a body as `c.noBody()`, not `z.void()`: ts-rest's client can't read the latter.
+- Everything exported by `packages/contract` is public: keep server code, app settings and dashboard-only schemas out of
+  it. The app uses its TypeScript source directly; imports between its files carry the `.ts` extension, which the build
+  rewrites. API changes reach other services with the next release (see its [README](packages/contract/README.md)).
 - Responses must stay backward compatible for existing API clients: add optional fields and new endpoints rather than
   renaming or removing. A breaking change needs `!` in the commit and a note in the PR.
 
@@ -106,6 +112,9 @@ or `src/app/globals.css` by hand beyond what shadcn generates. Comments explain 
   permissions mapped to `admin` and `viewer`.
 - Changes that need work elsewhere (backend, `polinetwork-cd`, Cloudflare) are tracked as issues in those repositories
   and linked from the PR.
+
+The contract package is released separately, by pushing a `contract-v<version>` tag
+(`.github/workflows/publish-contract.yml`).
 
 ## Commits
 

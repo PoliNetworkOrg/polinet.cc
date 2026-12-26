@@ -1,8 +1,8 @@
 "use client"
 
+import type { DailyClicks } from "@polinetwork/polinet.cc"
 import { useState } from "react"
 import { formatDay } from "@/lib/click-days"
-import type { DailyClicks } from "@/lib/schemas"
 
 const clicks = (count: number) => `${count} ${count === 1 ? "click" : "clicks"}`
 

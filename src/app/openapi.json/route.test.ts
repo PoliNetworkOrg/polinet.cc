@@ -74,6 +74,10 @@ describe("GET /openapi.json", () => {
       default: 10,
       maximum: 100,
     })
+    expect(params.find((p) => p.name === "customOnly")?.schema).toEqual({
+      type: "boolean",
+      default: false,
+    })
   })
 
   it("documents the namespace and root tag endpoints", async () => {

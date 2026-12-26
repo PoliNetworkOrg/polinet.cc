@@ -7,6 +7,7 @@ A Next.js URL shortener application for polinetwork.org domains.
 - 🔗 **URL Shortening**: Create short URLs for any polinetwork.org subdomain
 - 📊 **Dashboard**: Web interface to manage all shortened URLs
 - 🚀 **RESTful API**: Programmatic access for other services
+- 📦 **Typed Client**: The API contract is published as [`@polinetwork/polinet.cc`](packages/contract)
 - 📈 **Click Tracking**: Monitor usage of your shortened URLs
 - 🗄️ **PostgreSQL**: Persistent storage with PostgreSQL database
 - 🎨 **Vibe Coded**: Claude wrote this, if it's broken blame him
@@ -51,6 +52,12 @@ pnpm dev
 
 The application will be available at `http://localhost:6111`.
 
+## API client
+
+`packages/contract` holds the `ts-rest` contract and zod schemas of the API. The app imports them from
+there, and they are published to npm as `@polinetwork/polinet.cc` for other services: see its
+[README](packages/contract/README.md) for how to call the API and how to release a new version.
+
 ## License
 
-MIT
+[GPL-3.0](LICENSE)

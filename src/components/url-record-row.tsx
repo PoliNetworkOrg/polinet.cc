@@ -1,3 +1,4 @@
+import type { UrlRecord } from "@polinetwork/polinet.cc"
 import {
   ArrowRight,
   Copy,
@@ -10,7 +11,6 @@ import {
   Trash2,
 } from "lucide-react"
 import { useDomain } from "@/components/domain-provider"
-import type { UrlRecord } from "@/lib/schemas"
 import {
   copyToClipboard,
   getTagColor,

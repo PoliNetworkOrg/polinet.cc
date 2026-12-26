@@ -1,0 +1,53 @@
+{
+  "name": "@polinetwork/polinet.cc",
+  "version": "0.1.0",
+  "description": "ts-rest contract and zod schemas of the polinet.cc URL shortener API",
+  "keywords": [
+    "polinetwork",
+    "polinet.cc",
+    "url shortener",
+    "ts-rest",
+    "zod"
+  ],
+  "homepage": "https://github.com/PoliNetworkOrg/polinet.cc/tree/main/packages/contract#readme",
+  "bugs": "https://github.com/PoliNetworkOrg/polinet.cc/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PoliNetworkOrg/polinet.cc.git",
+    "directory": "packages/contract"
+  },
+  "license": "GPL-3.0-only",
+  "author": "PoliNetwork APS",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc",
+    "prepack": "pnpm run build"
+  },
+  "peerDependencies": {
+    "@ts-rest/core": "^3.53.0-rc.1",
+    "zod": "^4.1.11"
+  },
+  "devDependencies": {
+    "@ts-rest/core": "3.53.0-rc.1",
+    "@types/node": "^24.19.2",
+    "typescript": "^7.0.2",
+    "zod": "^4.6.7"
+  }
+}

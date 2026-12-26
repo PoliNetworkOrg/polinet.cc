@@ -1,7 +1,10 @@
+import {
+  NAMESPACE_NAME_PATTERN,
+  NamespaceRecord,
+} from "@polinetwork/polinet.cc"
 import { lockCodes } from "./code-locks"
-import { isReservedName, NAMESPACE_NAME_PATTERN } from "./codes"
+import { isReservedName } from "./codes"
 import { getPool } from "./db"
-import { NamespaceRecord } from "./schemas"
 import { CodeConflictError } from "./url-service"
 
 export class NamespaceService {
