@@ -22,6 +22,14 @@ export class NamespaceService {
     )
   }
 
+  /** Only the names, for callers that must not depend on the tokens. */
+  async listNames(): Promise<string[]> {
+    const result = await this.pool.query(
+      "SELECT name FROM namespaces ORDER BY name"
+    )
+    return result.rows.map((row) => row.name)
+  }
+
   async getNamespace(name: string): Promise<NamespaceRecord | null> {
     const result = await this.pool.query(
       "SELECT name, description, created_at FROM namespaces WHERE name = $1",
