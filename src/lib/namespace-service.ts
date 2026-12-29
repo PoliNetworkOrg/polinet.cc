@@ -13,7 +13,7 @@ export class NamespaceService {
   async listNamespaces(): Promise<NamespaceRecord[]> {
     const [namespaces, managed] = await Promise.all([
       this.pool.query(
-        "SELECT name, description, created_at FROM namespaces ORDER BY name"
+        "SELECT name, description, public, created_at FROM namespaces ORDER BY name"
       ),
       this.managedNamespaces(),
     ])
@@ -22,17 +22,29 @@ export class NamespaceService {
     )
   }
 
-  /** Only the names, for callers that must not depend on the tokens. */
-  async listNames(): Promise<string[]> {
+  /**
+   * The names of the namespaces that aren't public. Only the names, for
+   * callers that must not depend on the tokens.
+   */
+  async listProtectedNames(): Promise<string[]> {
     const result = await this.pool.query(
-      "SELECT name FROM namespaces ORDER BY name"
+      "SELECT name FROM namespaces WHERE NOT public ORDER BY name"
     )
     return result.rows.map((row) => row.name)
   }
 
+  /** Whether `name` is a public namespace; false also when it doesn't exist. */
+  async isPublic(name: string): Promise<boolean> {
+    const result = await this.pool.query(
+      "SELECT public FROM namespaces WHERE name = $1",
+      [name]
+    )
+    return result.rows[0]?.public === true
+  }
+
   async getNamespace(name: string): Promise<NamespaceRecord | null> {
     const result = await this.pool.query(
-      "SELECT name, description, created_at FROM namespaces WHERE name = $1",
+      "SELECT name, description, public, created_at FROM namespaces WHERE name = $1",
       [name]
     )
     if (!result.rows[0]) return null
@@ -67,7 +79,8 @@ export class NamespaceService {
    */
   async createNamespace(
     name: string,
-    description = ""
+    description = "",
+    isPublic = false
   ): Promise<NamespaceRecord> {
     if (!NAMESPACE_NAME_PATTERN.test(name)) {
       throw new CodeConflictError(
@@ -107,9 +120,9 @@ export class NamespaceService {
       }
 
       const result = await client.query(
-        `INSERT INTO namespaces (name, description) VALUES ($1, $2)
-         RETURNING name, description, created_at`,
-        [name, description]
+        `INSERT INTO namespaces (name, description, public) VALUES ($1, $2, $3)
+         RETURNING name, description, public, created_at`,
+        [name, description, isPublic]
       )
       await client.query("COMMIT")
       return NamespaceRecord.parse({ ...result.rows[0], managed: false })

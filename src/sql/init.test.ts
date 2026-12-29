@@ -155,6 +155,32 @@ describe("init.sql", () => {
     ).toThrow()
   })
 
+  it("keeps the namespaces created before public ones protected", () => {
+    const db = newDb({ noAstCoverageCheck: true })
+    db.public.none(`
+      CREATE TABLE namespaces (
+        name VARCHAR(8) PRIMARY KEY,
+        description TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO namespaces (name, description) VALUES ('g', 'Groups');
+    `)
+
+    // the click columns (urls is created here), then public
+    expect(runInitSql(db, INIT_SQL)).toHaveLength(4)
+    db.public.none("INSERT INTO namespaces (name, public) VALUES ('b', TRUE)")
+    expect(runInitSql(db, INIT_SQL)).toEqual([])
+
+    expect(
+      db.public.many(
+        "SELECT name, description, public FROM namespaces ORDER BY name"
+      )
+    ).toEqual([
+      { name: "b", description: "", public: true },
+      { name: "g", description: "Groups", public: false },
+    ])
+  })
+
   it("creates a fresh database and leaves it alone afterwards", () => {
     const db = newDb({ noAstCoverageCheck: true })
     // only the click columns, which the urls CREATE TABLE still leaves out
