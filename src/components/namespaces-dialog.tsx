@@ -12,7 +12,7 @@ import {
   type NamespaceRecord,
 } from "@polinetwork/polinet.cc"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Copy, FolderTree, KeyRound, Lock, Trash2 } from "lucide-react"
+import { Copy, FolderTree, Globe, KeyRound, Lock, Trash2 } from "lucide-react"
 import { useActionState, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
@@ -132,6 +132,23 @@ function CreateNamespaceForm({
         1 to 8 lower-case letters or digits. Its links are served at
         /&lt;name&gt;/&lt;code&gt;, with case-insensitive codes.
       </p>
+      <div className="flex gap-2 items-start">
+        <input
+          {...getInputProps(fields.public, { type: "checkbox" })}
+          aria-describedby={`${fields.public.id}-hint`}
+          className="mt-0.5 size-4 shrink-0 accent-primary dark:scheme-dark"
+        />
+        <div className="space-y-1">
+          <Label htmlFor={fields.public.id}>Public</Label>
+          <p
+            id={`${fields.public.id}-hint`}
+            className="text-xs text-muted-foreground"
+          >
+            Crawlers and link previews can open its links, so choose it only
+            when their destinations are public anyway.
+          </p>
+        </div>
+      </div>
     </form>
   )
 }
@@ -395,6 +412,12 @@ export function NamespacesDialog({
                     </p>
                   )}
                 </div>
+                {ns.public && (
+                  <Badge variant="outline" className="gap-1">
+                    <Globe className="h-3 w-3" />
+                    Public
+                  </Badge>
+                )}
                 {authEnabled && ns.managed && (
                   <Badge variant="secondary" className="gap-1">
                     <Lock className="h-3 w-3" />

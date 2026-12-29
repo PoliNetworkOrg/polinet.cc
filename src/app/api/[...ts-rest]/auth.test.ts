@@ -7,6 +7,7 @@ const SCHEMA_SQL = `
   CREATE TABLE namespaces (
     name VARCHAR(8) PRIMARY KEY,
     description TEXT NOT NULL DEFAULT '',
+    public BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   );
 

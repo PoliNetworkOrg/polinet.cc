@@ -4,9 +4,12 @@ import { namespaceService } from "@/lib/namespace-service"
 // follows the registry, which `next build` can't read
 export const dynamic = "force-dynamic"
 
-/** Keeps crawlers out of every namespace; root links stay open to them. */
+/**
+ * Keeps crawlers out of every namespace that isn't public. Links at the root
+ * and in public namespaces stay open to them, so they can be previewed.
+ */
 export default async function robots(): Promise<MetadataRoute.Robots> {
-  const names = await namespaceService.listNames()
+  const names = await namespaceService.listProtectedNames()
   return {
     rules: {
       userAgent: "*",

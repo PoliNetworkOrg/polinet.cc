@@ -6,6 +6,7 @@ const SCHEMA_SQL = `
   CREATE TABLE namespaces (
     name VARCHAR(8) PRIMARY KEY,
     description TEXT NOT NULL DEFAULT '',
+    public BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -232,5 +233,113 @@ describe("namespaced redirect", () => {
         /^NEXT_REDIRECT;push;https:\/\/root\.example\/;/
       ),
     })
+  })
+})
+
+describe("public namespace", () => {
+  const PUBLIC_HEADERS = {
+    "cache-control": "private, no-store",
+    "x-robots-tag": "noindex, nofollow",
+  }
+
+  async function head(slug: string, code: string): Promise<Response> {
+    const { HEAD } = await import("./route")
+    return HEAD(
+      new Request(`http://localhost/${slug}/${code}`, { method: "HEAD" }),
+      { params: Promise.resolve({ slug, code }) }
+    )
+  }
+
+  beforeEach(async () => {
+    vi.resetModules()
+    const pg = newTestDb().adapters.createPg()
+    pool = new pg.Pool() as unknown as Pool
+    await pool.query(SCHEMA_SQL)
+    await pool.query(`
+      INSERT INTO namespaces (name, public) VALUES ('b', TRUE), ('g', FALSE);
+      INSERT INTO urls (original_url, short_code, namespace, is_custom)
+      VALUES ('https://blog.example/università', 'ART01', 'b', TRUE),
+             ('javascript:alert(1)', 'BAD', 'b', TRUE),
+             ('https://t.me/+group', 'ABC01', 'g', TRUE);
+      INSERT INTO url_aliases (url_id, alias_code, namespace)
+      VALUES (1, 'ALIAS', 'b');
+    `)
+  })
+
+  it("answers GET and HEAD with the same 302, without a referrer policy", async () => {
+    for (const code of ["ART01", "art01", "ALIAS"]) {
+      for (const request of [get, head]) {
+        expect(await dump(await request("b", code))).toEqual({
+          status: 302,
+          headers: {
+            ...PUBLIC_HEADERS,
+            location: "https://blog.example/universit%C3%A0",
+          },
+          body: "",
+        })
+      }
+    }
+  })
+
+  it("answers misses as a protected or unknown namespace does, HEAD without the body", async () => {
+    const miss = await dump(await get("g", "NOPE"))
+    expect(miss.status).toBe(404)
+    expect(await dump(await get("x", "NOPE"))).toEqual(miss)
+
+    for (const code of ["NOPE", "BAD", "NUL\0"]) {
+      expect(await dump(await get("b", code))).toEqual(miss)
+      expect(await dump(await head("b", code))).toEqual({ ...miss, body: "" })
+    }
+  })
+
+  it("counts a click for GET, never for HEAD", async () => {
+    const { urlService } = await import("@/lib/url-service")
+    const recordClick = vi.spyOn(urlService, "recordClick")
+
+    await head("b", "ART01")
+    await head("b", "ALIAS")
+    expect(recordClick).not.toHaveBeenCalled()
+
+    await get("b", "ART01")
+    expect(recordClick).toHaveBeenCalledOnce()
+    await recordClick.mock.results[0].value
+    const { rows } = await pool.query(
+      "SELECT click_count FROM urls WHERE id = 1"
+    )
+    expect(rows).toEqual([{ click_count: 1 }])
+  })
+
+  it("refuses HEAD in any other namespace, without looking at the code", async () => {
+    const { urlService } = await import("@/lib/url-service")
+    const resolve = vi.spyOn(urlService, "resolveClickTarget")
+
+    for (const [slug, code] of [
+      ["g", "ABC01"],
+      ["g", "NOPE"],
+      ["x", "ABC01"],
+      ["B", "ART01"],
+    ]) {
+      expect(await dump(await head(slug, code))).toEqual({
+        status: 405,
+        headers: { ...PROTECTED_HEADERS, allow: "GET" },
+        body: "",
+      })
+    }
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it("answers HEAD with a 500 when the lookup fails", async () => {
+    const { urlService } = await import("@/lib/url-service")
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    vi.spyOn(urlService, "resolveClickTarget").mockRejectedValueOnce(
+      new Error("no database")
+    )
+    expect(await dump(await head("b", "ART01"))).toEqual({
+      status: 500,
+      headers: PROTECTED_HEADERS,
+      body: "",
+    })
+    expect(logged).toHaveBeenCalledOnce()
+    logged.mockRestore()
   })
 })

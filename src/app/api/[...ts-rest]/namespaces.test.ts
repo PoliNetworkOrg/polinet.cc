@@ -9,6 +9,7 @@ const SCHEMA_SQL = `
   CREATE TABLE namespaces (
     name VARCHAR(8) PRIMARY KEY,
     description TEXT NOT NULL DEFAULT '',
+    public BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -171,6 +172,37 @@ describe("/namespaces", () => {
     expect(listed.status).toBe(200)
     expect((await listed.json()).map((n: { name: string }) => n.name)).toEqual([
       "g",
+    ])
+  })
+
+  it("creates protected namespaces unless asked for a public one", async () => {
+    const { admin, viewer } = await tokens()
+
+    for (const [body, expected] of [
+      [{ name: "g" }, false],
+      [{ name: "ev", public: false }, false],
+      [{ name: "b", public: true }, true],
+    ] as const) {
+      const created = await call("POST", "/namespaces", admin, body)
+      expect(created.status).toBe(201)
+      expect((await created.json()).public).toBe(expected)
+    }
+    const invalid = await call("POST", "/namespaces", admin, {
+      name: "x",
+      public: "yes",
+    })
+    expect(invalid.status).toBe(400)
+
+    const listed = await call("GET", "/namespaces", viewer)
+    expect(
+      (await listed.json()).map((n: { name: string; public: boolean }) => [
+        n.name,
+        n.public,
+      ])
+    ).toEqual([
+      ["b", true],
+      ["ev", false],
+      ["g", false],
     ])
   })
 

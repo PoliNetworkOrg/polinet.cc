@@ -38,6 +38,13 @@ export const NamespaceRecord = z.object({
   name: z.string(),
   description: z.string(),
   created_at: z.coerce.date(),
+  public: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "The namespace's links are meant to be shared: crawlers may open them and `HEAD` answers like `GET`. Links of any other namespace are protected."
+    ),
   managed: z
     .boolean()
     .describe(
