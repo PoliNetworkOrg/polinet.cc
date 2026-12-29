@@ -7,6 +7,7 @@ const SCHEMA_SQL = `
   CREATE TABLE namespaces (
     name VARCHAR(8) PRIMARY KEY,
     description TEXT NOT NULL DEFAULT '',
+    public BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   );
 `
@@ -46,5 +47,12 @@ describe("robots.txt", () => {
       userAgent: "*",
       disallow: ["/docs/", "/ev/", "/g/"],
     })
+  })
+
+  it("leaves public namespaces open", async () => {
+    await pool.query(
+      "INSERT INTO namespaces (name, public) VALUES ('b', TRUE), ('g', FALSE)"
+    )
+    expect(await rules()).toEqual({ userAgent: "*", disallow: ["/g/"] })
   })
 })

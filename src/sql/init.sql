@@ -1,11 +1,23 @@
 -- Second-level prefixes (`/<name>/<code>`) a service can own without
 -- colliding with hand-made links. Names are lower-case; a URL or alias whose
--- namespace is NULL lives at the root.
+-- namespace is NULL lives at the root. The links of a public namespace are
+-- meant to be shared and previewed; any other namespace is protected.
 CREATE TABLE IF NOT EXISTS namespaces (
   name VARCHAR(8) PRIMARY KEY,
   description TEXT NOT NULL DEFAULT '',
+  public BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Databases created before public namespaces: every namespace stays
+-- protected. Guarded so the lock ALTER TABLE takes is only taken once, and
+-- IF NOT EXISTS covers a second instance starting at once.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'namespaces' AND column_name = 'public') THEN
+    ALTER TABLE namespaces ADD COLUMN IF NOT EXISTS public BOOLEAN NOT NULL DEFAULT FALSE;
+  END IF;
+END $$;
 
 -- short_code is unique per namespace: see the indexes after url_aliases.
 CREATE TABLE IF NOT EXISTS urls (

@@ -74,6 +74,12 @@ export const tagSchema = z.object({
 export const createNamespaceSchema = z.object({
   name: namespaceNameValidator,
   description: z.string().trim().max(500).default(""),
+  public: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Let crawlers and link previews open the namespace's links. Only for links whose destinations are public anyway."
+    ),
 })
 
 export const namespacePathParams = z.object({

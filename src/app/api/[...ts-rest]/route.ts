@@ -295,7 +295,8 @@ const handler = createNextHandler(
       try {
         const namespace = await namespaceService.createNamespace(
           body.name,
-          body.description
+          body.description,
+          body.public
         )
         return { status: 201, body: namespace }
       } catch (error) {

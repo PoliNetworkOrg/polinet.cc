@@ -308,7 +308,8 @@ export async function createNamespace(
     try {
       result.created = await namespaceService.createNamespace(
         submission.value.name,
-        submission.value.description
+        submission.value.description,
+        submission.value.public
       )
     } catch (error) {
       return {

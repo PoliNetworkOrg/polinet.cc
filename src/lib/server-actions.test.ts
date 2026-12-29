@@ -7,6 +7,7 @@ const SCHEMA_SQL = `
   CREATE TABLE namespaces (
     name VARCHAR(8) PRIMARY KEY,
     description TEXT NOT NULL DEFAULT '',
+    public BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -441,6 +442,22 @@ describe("createNamespace", () => {
       description: "Documentation",
       managed: false,
     })
+  })
+
+  it("creates a public namespace only when the box is checked", async () => {
+    const actions = await import("./actions")
+    signIn("admin")
+
+    const unchecked = await actions.createNamespace(
+      NO_STATE,
+      form({ name: "docs" })
+    )
+    expect(unchecked.created?.public).toBe(false)
+    const checked = await actions.createNamespace(
+      NO_STATE,
+      form({ name: "b", public: "on" })
+    )
+    expect(checked.created?.public).toBe(true)
   })
 
   it("refuses viewers, and names that are invalid, reserved or taken", async () => {
